@@ -57,11 +57,14 @@ The app itself needs no server: once hosted, it works even when the bot is offli
 - **Custom icons**: any emoji, your own photo (shrunk and encrypted with the vault), or a color per account.
 - **Code settings**: show/hide next code, digit grouping, code size S/M/L, haptics, and "close after copying" to jump straight back to the site.
 - **Telegram integrations**: full screen, Add to Home Screen, invite friends, tip with Telegram Stars, deep links.
+- **Your choice of lock**: a 4, 6 or 8-digit passcode with an iPhone-style keypad, a passphrase, or no lock at all. Wrong guesses trigger growing waits (30 s, 1 min, 5 min). Change it anytime in Settings › Lock.
+- **73 different Utya stickers**, none repeated: reactions when you copy a code, a duck that gets angrier with every wrong passcode, and tapping any duck turns it into a random one.
 
 ## Security model
 
 - Codes are computed on the device with WebCrypto. Nothing is sent to the bot or any server.
-- The vault is encrypted with AES-256-GCM using a random key. That key is wrapped with your passphrase (PBKDF2-SHA256, 310,000 rounds).
+- The vault is encrypted with AES-256-GCM using a random key. That key is wrapped with your passphrase (PBKDF2-SHA256, 310,000 rounds) or passcode (600,000 rounds).
+- A passcode is convenient but has far fewer combinations than a passphrase. With **No lock**, the key is stored next to the vault, so anyone with access to your Telegram account can read your codes.
 - The encrypted vault is stored in Telegram Cloud Storage, tied to your account and this bot, so it syncs between your devices. Outside Telegram it falls back to the browser's storage.
 - Biometric unlock stores the vault key in the device's secure storage via Telegram.
 - **The passphrase can't be recovered.** Export a backup and keep it in Saved Messages.

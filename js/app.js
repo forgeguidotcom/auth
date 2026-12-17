@@ -11,7 +11,7 @@ const ver = v => !!(tg && tg.isVersionAtLeast && tg.isVersionAtLeast(v));
 const MOBILE = inTG && /^(android|android_x|ios)$/.test(tg.platform || '');
 const CFG = window.APP_CONFIG || {};
 const BOT = String(CFG.bot || '').replace(/^@/, '');
-const VERSION = '3.0';
+const VERSION = '4.0';
 let HAPTICS = true;
 const H = {
   impact(s = 'light') { if (HAPTICS) try { tg.HapticFeedback.impactOccurred(s); } catch (e) {} },
@@ -41,7 +41,11 @@ const ic = (n, c = '') => `<svg class="i ${c}" viewBox="0 0 24 24" fill="none" s
 
 /* ---------- Utya stickers ---------- */
 const stk = (n, c = '') => `<img class="stk ${c}" src="stickers/${n}.webp" alt="" draggable="false" decoding="async">`;
-['hello', 'safe', 'cloud', 'lock', 'cool', 'shocked', 'happy'].forEach(n => { const i = new Image(); i.src = `stickers/${n}.webp`; });
+['hello', 'bouncer', 'devices', 'lockpick', 'cool', 'party'].forEach(n => { const i = new Image(); i.src = `stickers/${n}.webp`; });
+const FUN = Array.from({ length: 20 }, (_, i) => 'fun/' + i);
+const REACT = ['laugh', 'heart', 'shades', 'hd', 'shine', 'race', 'free', 'rock', 'wink', 'yay'].map(n => 't/' + n);
+let lastReact = '';
+const react = () => { let n; do { n = REACT[Math.floor(Math.random() * REACT.length)]; } while (n === lastReact); lastReact = n; return n; };
 
 /* ======================================================================
    Categories & brands
@@ -251,16 +255,29 @@ async function kekFrom(pass, salt, iter = ITER) {
   return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: iter, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
 }
 const importDek = raw => crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
-async function wrapMeta(pass, dekRaw) {
+const PIN_ITER = 600000;
+async function wrapMeta(secret, dekRaw, mode = 'pass', len) {
+  if (mode === 'none') return { v: 3, mode, raw: toB64(dekRaw) };
+  const iter = mode === 'pin' ? PIN_ITER : ITER;
   const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
-  const kek = await kekFrom(pass, salt);
+  const kek = await kekFrom(secret, salt, iter);
   const w = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, kek, dekRaw));
-  return { v: 2, s: toB64(salt), i: ITER, w: toB64(iv), k: toB64(w) };
+  const m = { v: 3, mode, s: toB64(salt), i: iter, w: toB64(iv), k: toB64(w) };
+  if (mode === 'pin') m.len = len;
+  return m;
 }
-async function unwrapMeta(meta, pass) {
-  const kek = await kekFrom(pass, fromB64(meta.s), meta.i);
+async function unwrapMeta(meta, secret) {
+  if (meta.mode === 'none') return fromB64(meta.raw);
+  const kek = await kekFrom(secret, fromB64(meta.s), meta.i);
   return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64(meta.w) }, kek, fromB64(meta.k)));
 }
+const lockMode = () => (S.meta && S.meta.mode) || 'pass';
+const lockStrength = (secret, mode, len) => mode === 'pass' ? strength(secret) : mode === 'pin' ? ({ 4: 1, 6: 2, 8: 3 })[len] || 1 : 0;
+const fails = {
+  get() { try { return JSON.parse(localStorage.getItem('a2fx_fails') || '{"n":0,"until":0}'); } catch (e) { return { n: 0, until: 0 }; } },
+  set(v) { try { localStorage.setItem('a2fx_fails', JSON.stringify(v)); } catch (e) {} }
+};
+const failWait = n => n >= 9 ? 300 : n >= 7 ? 60 : n >= 5 ? 30 : 0;
 async function loadMeta() {
   const r = await kv.get(['prefs', 'vmeta', 'vault_n']);
   if (r.prefs) { try { Object.assign(S.prefs, JSON.parse(r.prefs)); } catch (e) {} }
@@ -311,7 +328,7 @@ function saveVault(touch = true) {
     await putBlob('vault', JSON.stringify({ a: S.accounts }));
     S.chunks = blobN.get('vault');
     if (touch) await savePrefs();
-  }).catch(e => { console.error(e); toast("Couldn't save. Check your connection.", 'err'); });
+  }).catch(e => { console.error(e); toast("Couldn't save. Check your connection.", 'err', 'oops'); });
   return saving;
 }
 function saveImage(a, dataUrl) {
@@ -387,7 +404,7 @@ function applyTheme() {
 function headerColor() {
   if (!tg || !ver('6.9')) return;
   const cover = !$('#cover').classList.contains('gone');
-  const c = cover ? '#00203F' : S.page === 'add' ? mix(T.accent, .35) : T.page;
+  const c = cover || S.page === 'add' || S.page === 'profile' ? '#00203F' : T.page;
   try { tg.setHeaderColor(c); } catch (e) {}
 }
 
@@ -426,16 +443,12 @@ const fx = (() => {
   return { burst };
 })();
 
-const ambient = (() => {
-  let cv, ctx, dots = [], raf = 0, on = false, W = 0, Hh = 0;
-  function init() {
-    cv = $('#ambient'); ctx = cv.getContext('2d');
-    const rs = () => { const d = Math.min(2, devicePixelRatio || 1); W = cv.offsetWidth; Hh = cv.offsetHeight; cv.width = W * d; cv.height = Hh * d; ctx.setTransform(d, 0, 0, d, 0, 0); };
-    rs(); addEventListener('resize', rs);
-    dots = Array.from({ length: 34 }, () => ({ x: Math.random(), y: Math.random(), r: .6 + Math.random() * 1.8, v: .00025 + Math.random() * .0007, p: Math.random() * 6.28 }));
-  }
+function makeAmbient(count = 34) {
+  let cv = null, ctx, dots, raf = 0, on = false, W = 0, Hh = 0;
+  const rs = () => { if (!cv) return; const d = Math.min(2, devicePixelRatio || 1); W = cv.offsetWidth; Hh = cv.offsetHeight; cv.width = W * d; cv.height = Hh * d; ctx.setTransform(d, 0, 0, d, 0, 0); };
+  addEventListener('resize', rs);
   function loop(t) {
-    if (!on) { raf = 0; return; }
+    if (!on || !cv || !cv.isConnected) { raf = 0; return; }
     ctx.clearRect(0, 0, W, Hh);
     for (const d of dots) {
       d.y -= d.v; if (d.y < -.05) { d.y = 1.05; d.x = Math.random(); }
@@ -446,19 +459,26 @@ const ambient = (() => {
     raf = requestAnimationFrame(loop);
   }
   return {
-    start() { if (matchMedia('(prefers-reduced-motion: reduce)').matches) return; if (!cv) init(); on = true; if (!raf) raf = requestAnimationFrame(loop); },
+    start(c) {
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches || !c) return;
+      if (c !== cv) { cv = c; ctx = cv.getContext('2d'); }
+      rs();
+      if (!dots) dots = Array.from({ length: count }, () => ({ x: Math.random(), y: Math.random(), r: .6 + Math.random() * 1.8, v: .00025 + Math.random() * .0007, p: Math.random() * 6.28 }));
+      on = true; if (!raf) raf = requestAnimationFrame(loop);
+    },
     stop() { on = false; }
   };
-})();
+}
+const ambient = makeAmbient(34), heroAmb = makeAmbient(26);
 
 /* ======================================================================
    UI primitives: toast, sheet, confirm
    ====================================================================== */
 let toastT = 0;
-function toast(msg, kind = 'ok') {
+function toast(msg, kind = 'ok', sticker) {
   const t = $('#toast');
   const icon = kind === 'err' ? 'close' : kind === 'info' ? 'info' : 'check';
-  t.innerHTML = `<span class="ti ${kind}">${ic(icon)}</span><span>${esc(msg)}</span>`;
+  t.innerHTML = `${sticker ? `<img class="tst" src="stickers/${sticker}.webp" alt="">` : `<span class="ti ${kind}">${ic(icon)}</span>`}<span>${esc(msg)}</span>`;
   t.classList.toggle('low', $('#nav').classList.contains('off'));
   t.classList.remove('on'); void t.offsetWidth; t.classList.add('on');
   clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 2300);
@@ -533,10 +553,10 @@ function countUp(el, a, b, d = 1100) {
 const cover = $('#cover'), cin = $('#coverIn');
 const SLIDES = [
   { s: 'hello', h: 'Welcome to Authenticator', p: 'Your two-factor codes, right inside Telegram. Works with Google, Discord, Roblox, Steam and every site that uses an authenticator app.' },
-  { s: 'safe', h: 'Locked with your passphrase', p: 'Codes are generated on your device. Your keys are encrypted before they are saved, so nobody else can read them. Not even Telegram.' },
-  { s: 'cloud', h: 'On every device', p: 'Your vault syncs with your Telegram account. Open it on your phone, your PC or the web and your codes are there.' }
+  { s: 'bouncer', h: 'Nobody gets past him', p: 'Codes are made on your device and your vault is locked with a passcode or passphrase. Not even Telegram can peek.' },
+  { s: 'devices', h: 'On all your devices', p: 'Your vault syncs with your Telegram account. Phone, PC or web: your codes follow you.' }
 ];
-function showCover() { cover.classList.remove('gone'); $('#nav').classList.add('off'); ambient.start(); headerColor(); }
+function showCover() { cover.classList.remove('gone'); $('#nav').classList.add('off'); ambient.start($('#ambient')); headerColor(); }
 function hideCover() { cover.classList.add('gone'); headerColor(); setTimeout(() => { if (cover.classList.contains('gone')) { cin.innerHTML = ''; ambient.stop(); } }, 850); }
 
 function renderOnboarding() {
@@ -572,7 +592,7 @@ function renderOnboarding() {
   requestAnimationFrame(() => place(0, false));
   addEventListener('resize', () => place(0, false));
   let x0 = null, t0 = 0, dx = 0;
-  track.addEventListener('pointerdown', e => { x0 = e.clientX; t0 = performance.now(); dx = 0; track.setPointerCapture(e.pointerId); });
+  track.addEventListener('pointerdown', e => { x0 = e.clientX; t0 = performance.now(); dx = 0; track.dataset.moved = ''; track.setPointerCapture(e.pointerId); });
   track.addEventListener('pointermove', e => {
     if (x0 == null) return; dx = e.clientX - x0;
     if ((cur === 0 && dx > 0) || (cur === SLIDES.length - 1 && dx < 0)) dx *= .3;
@@ -581,10 +601,11 @@ function renderOnboarding() {
   const end = () => {
     if (x0 == null) return; x0 = null;
     const v = dx / Math.max(1, performance.now() - t0), w = track.offsetWidth;
+    if (Math.abs(dx) > 10) track.dataset.moved = '1';
     if (dx < -w * .2 || v < -.5) goTo(cur + 1); else if (dx > w * .2 || v > .5) goTo(cur - 1); else place();
   };
   track.addEventListener('pointerup', end); track.addEventListener('pointercancel', end);
-  $('#cNext').onclick = () => { H.impact('light'); if (cur < SLIDES.length - 1) goTo(cur + 1); else { S.prefs.onboarded = true; savePrefs(); renderSetup(); } };
+  $('#cNext').onclick = () => { H.impact('light'); if (cur < SLIDES.length - 1) goTo(cur + 1); else { S.prefs.onboarded = true; savePrefs(); renderLockChoice(); } };
 }
 
 function strength(p) {
@@ -609,83 +630,220 @@ function bindEyes(root) {
   $$('[data-eye]', root).forEach(b => b.onclick = () => { const i = $('#' + b.dataset.eye); const show = i.type === 'password'; i.type = show ? 'text' : 'password'; b.innerHTML = ic(show ? 'eyeoff' : 'eye'); });
 }
 
-function renderSetup() {
-  cin.innerHTML = `
-    <div class="stage">${stk('lock', 'float')}</div>
+const backBtn = (label = 'Back') => `<button class="c-back" id="cBack">${ic('back')}${label}</button>`;
+const KL = ['', '', 'ABC', 'DEF', 'GHI', 'JKL', 'MNO', 'PQRS', 'TUV', 'WXYZ'];
+const keypadHtml = (left = '') => `<div class="keypad up" style="--d:120ms">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => `<button class="key" data-k="${n}"><b>${n}</b><small>${KL[n]}</small></button>`).join('')}${left || '<span></span>'}<button class="key" data-k="0"><b>0</b></button><button class="key fn" data-k="del" aria-label="Delete">${ic('delete')}</button></div>`;
+let kpKey = null;
+function keypad(root, len, onDone, fns = {}) {
+  let v = '', held = false;
+  const pad = $('.keypad', root), dots = $$('.pin-dots i', root);
+  const upd = () => dots.forEach((d, i) => d.classList.toggle('on', i < v.length));
+  const reset = err => { v = ''; upd(); held = false; if (err) { const pd = $('.pin-dots', root); pd.classList.remove('shake'); void pd.offsetWidth; pd.classList.add('shake'); } };
+  const press = k => {
+    if (fns[k]) return fns[k]();
+    if (held) return;
+    if (k === 'del') { if (v) { v = v.slice(0, -1); upd(); H.sel(); } return; }
+    if (!/^\d$/.test(k) || v.length >= len) return;
+    v += k; upd(); H.impact('light');
+    if (v.length === len) { held = true; const val = v; setTimeout(() => onDone(val, reset), 160); }
+  };
+  $$('[data-k]', pad).forEach(b => {
+    b.addEventListener('pointerdown', e => { e.preventDefault(); b.classList.add('down'); press(b.dataset.k); });
+    ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => b.addEventListener(ev, () => b.classList.remove('down')));
+  });
+  if (kpKey) document.removeEventListener('keydown', kpKey);
+  kpKey = e => { if (!pad.isConnected) { document.removeEventListener('keydown', kpKey); return; } if (/^\d$/.test(e.key)) press(e.key); else if (e.key === 'Backspace') press('del'); };
+  document.addEventListener('keydown', kpKey);
+  return { reset, hold: x => { held = x; pad.classList.toggle('off', x); } };
+}
+
+function renderLockChoice(opts = {}) {
+  cin.innerHTML = `${opts.change ? backBtn('Cancel') : ''}
+    <div class="stage">${stk('lockpick', 'float')}</div>
+    <div class="foot">
+      <h1 class="up">${opts.change ? 'Choose a new lock' : 'How should we lock it?'}</h1>
+      <p class="up" style="--d:60ms">${opts.change ? 'Your codes stay exactly the same.' : 'You can change this anytime in Settings.'}</p>
+      <div class="choices up" style="--d:120ms">
+        <button class="choice" data-m="pin"><span class="ct">${ic('grid9')}</span><div><b>Passcode <em>Recommended</em></b><small>4, 6 or 8 digits. Quick, like your phone.</small></div>${ic('chev', 'chev')}</button>
+        <button class="choice" data-m="pass"><span class="ct">${ic('keyboard')}</span><div><b>Passphrase</b><small>Letters, numbers, anything. The strongest.</small></div>${ic('chev', 'chev')}</button>
+        <button class="choice" data-m="none"><span class="ct">${ic('unlock')}</span><div><b>No lock</b><small>Opens instantly. Anyone with your Telegram gets in.</small></div>${ic('chev', 'chev')}</button>
+      </div>
+    </div>`;
+  $$('.choice', cin).forEach(b => b.onclick = () => { H.sel(); const m = b.dataset.m; if (m === 'pin') renderPinSetup(opts); else if (m === 'pass') renderPassSetup(opts); else renderNoLock(opts); });
+  if (opts.change) $('#cBack').onclick = opts.cancel;
+}
+async function finishLock(secret, mode, len, opts = {}) {
+  if (opts.change) {
+    S.meta = await wrapMeta(secret, S.dekRaw, mode, len); await kv.set('vmeta', JSON.stringify(S.meta));
+    S.prefs.strength = lockStrength(secret, mode, len); await savePrefs();
+    H.note('success'); swapStk($('#coverIn .stage .stk'), 'party'); setTimeout(opts.done, 700);
+    return;
+  }
+  const raw = crypto.getRandomValues(new Uint8Array(32));
+  S.meta = await wrapMeta(secret, raw, mode, len); await kv.set('vmeta', JSON.stringify(S.meta));
+  S.chunks = 0; await openVault(raw);
+  S.prefs.strength = lockStrength(secret, mode, len); S.prefs.lastBackup = 0;
+  await saveVault();
+  H.note('success'); swapStk($('#coverIn .stage .stk'), 'party'); setTimeout(() => enterApp(true), 750);
+}
+function renderPinSetup(opts = {}, len = 6, first = null) {
+  cin.innerHTML = `${backBtn()}
+    <div class="stage sm">${stk('safe', 'float')}</div>
+    <div class="pin-wrap">
+      <h1 class="up">${first ? 'Confirm your passcode' : 'Create a passcode'}</h1>
+      <p class="up" style="--d:40ms">${first ? 'Type it once more.' : `Pick ${len} digits you'll remember.`}</p>
+      <div class="pin-dots up" style="--d:80ms">${'<i></i>'.repeat(len)}</div>
+      <div class="pin-opts" id="pinOpts">${[4, 6, 8].map(n => `<button class="${n === len ? 'on' : ''}" data-l="${n}">${n} digits</button>`).join('')}</div>
+      <div class="cerr" id="perr"></div>
+      ${keypadHtml(first ? '' : `<button class="key fn txt" data-k="opt">Options</button>`)}
+    </div>`;
+  $('#cBack').onclick = () => first ? renderPinSetup(opts, len) : renderLockChoice(opts);
+  $$('#pinOpts [data-l]').forEach(b => b.onclick = () => { H.sel(); renderPinSetup(opts, +b.dataset.l); });
+  keypad(cin, len, async (v, reset) => {
+    if (!first) return renderPinSetup(opts, len, v);
+    if (v !== first) { reset(true); H.note('error'); $('#perr').textContent = "Those didn't match. Start again."; swapStk($('#coverIn .stage .stk'), 'nope'); setTimeout(() => renderPinSetup(opts, len), 1100); return; }
+    $('#perr').textContent = '';
+    try { await finishLock(v, 'pin', len, opts); } catch (e) { console.error(e); reset(true); $('#perr').textContent = "Couldn't save. Try again."; }
+  }, { opt: () => { H.sel(); $('#pinOpts').classList.toggle('on'); } });
+}
+function renderPassSetup(opts = {}) {
+  cin.innerHTML = `${backBtn()}
+    <div class="stage">${stk('magic', 'float')}</div>
     <div class="foot">
       <h1 class="up">Create a passphrase</h1>
-      <p class="up" style="--d:60ms">It encrypts your vault. You'll need it to unlock, so pick something you won't forget. It can't be recovered.</p>
+      <p class="up" style="--d:60ms">It encrypts your vault. Pick something you won't forget: it can't be recovered.</p>
       <div class="up" style="--d:120ms">
         <div class="gfield"><input id="p1" type="password" placeholder="Passphrase" autocomplete="new-password">${eyeBtn('p1')}</div>
         <div class="meter" id="pm"><i></i><i></i><i></i><i></i></div><div class="meter-l" id="pml"></div>
         <div class="gfield"><input id="p2" type="password" placeholder="Repeat passphrase" autocomplete="new-password"></div>
         <div class="cerr" id="perr"></div>
-        <button class="btn white" id="pgo"><span>Create vault</span></button>
+        <button class="btn white" id="pgo"><span>${opts.change ? 'Save passphrase' : 'Create vault'}</span></button>
       </div>
     </div>`;
+  $('#cBack').onclick = () => renderLockChoice(opts);
   bindEyes(cin); meter($('#p1'), $('#pm'), $('#pml'));
   const go = async () => {
     const a = $('#p1').value, b = $('#p2').value, btn = $('#pgo');
     if (a.length < 6) return shake($('#p1'), 'Use at least 6 characters.', $('#perr'));
     if (a !== b) return shake($('#p2'), "Passphrases don't match.", $('#perr'));
     busy(btn, true);
-    try {
-      const raw = crypto.getRandomValues(new Uint8Array(32));
-      S.meta = await wrapMeta(a, raw);
-      await kv.set('vmeta', JSON.stringify(S.meta));
-      S.chunks = 0; await openVault(raw);
-      S.prefs.strength = strength(a); S.prefs.lastBackup = 0;
-      await saveVault();
-      H.note('success'); swapStk($('#coverIn .stk'), 'happy'); setTimeout(() => enterApp(true), 700);
-    } catch (e) { console.error(e); busy(btn, false); shake(btn, "Couldn't create the vault. Try again.", $('#perr')); }
+    try { await finishLock(a, 'pass', 0, opts); } catch (e) { console.error(e); busy(btn, false); shake(btn, "Couldn't save. Try again.", $('#perr')); }
   };
   $('#pgo').onclick = go;
   $('#p1').onkeydown = e => { if (e.key === 'Enter') $('#p2').focus(); };
   $('#p2').onkeydown = e => { if (e.key === 'Enter') go(); };
 }
-
-function renderUnlock(autoBio) {
-  const canBio = !!(BM && bio.available && bio.saved && S.prefs.bio);
-  cin.innerHTML = `
-    <div class="stage">${stk('cool', 'float')}</div>
+function renderNoLock(opts = {}) {
+  cin.innerHTML = `${backBtn()}
+    <div class="stage">${stk('sweat', 'float')}</div>
     <div class="foot">
-      <h1 class="up">Welcome back</h1>
-      <p class="up" style="--d:60ms">Enter your passphrase to unlock your codes.</p>
-      <div class="up" style="--d:120ms">
-        <div class="gfield"><input id="up" type="password" placeholder="Passphrase" autocomplete="current-password">${eyeBtn('up')}</div>
-        <div class="cerr" id="uerr"></div>
-        <button class="btn white" id="ugo"><span>Unlock</span></button>
-        ${canBio ? `<button class="btn glass" id="ubio"><span>${ic(bio.type === 'face' ? 'face' : 'finger')} Use ${bioName()}</span></button>` : ''}
-        <button class="lnk" id="uforgot">Forgot passphrase?</button>
-      </div>
+      <h1 class="up">Living dangerously?</h1>
+      <p class="up" style="--d:60ms">Without a lock, anyone who opens your Telegram can see your codes, and your keys are saved without encryption.</p>
+      <div class="up" style="--d:120ms"><button class="btn white" id="nlGo"><span>Continue without a lock</span></button><button class="btn glass" id="nlBack"><span>Choose a lock</span></button></div>
     </div>`;
-  bindEyes(cin);
-  let backT = 0;
-  const img = () => $('#coverIn .stk');
-  const fail = msg => {
-    shake($('#up'), msg, $('#uerr')); $('#up').select();
-    if (!img().src.includes('shocked')) swapStk(img(), 'shocked');
-    clearTimeout(backT); backT = setTimeout(() => { if (img()) swapStk(img(), 'cool'); }, 2600);
+  $('#cBack').onclick = $('#nlBack').onclick = () => renderLockChoice(opts);
+  $('#nlGo').onclick = async () => {
+    busy($('#nlGo'), true);
+    if (BM && bio.saved) { await bioDisable(); S.prefs.bio = false; }
+    try { await finishLock('', 'none', 0, opts); } catch (e) { console.error(e); busy($('#nlGo'), false); }
   };
-  const win = () => { clearTimeout(backT); H.note('success'); swapStk(img(), 'happy'); setTimeout(() => enterApp(false), 650); };
-  const go = async () => {
-    const pass = $('#up').value, btn = $('#ugo');
-    if (!pass) return shake($('#up'), 'Enter your passphrase.', $('#uerr'));
-    busy(btn, true);
-    let raw;
-    try { raw = await unwrapMeta(S.meta, pass); } catch (e) { busy(btn, false); return fail('Wrong passphrase. Try again.'); }
-    try { await openVault(raw); } catch (e) { busy(btn, false); return shake(btn, "Couldn't open your vault. Check your connection.", $('#uerr')); }
-    win();
+}
+
+/* One screen for unlocking and for "confirm it's you": passcode keypad or passphrase field,
+   with escalating lockouts and an increasingly upset duck. */
+function renderSecretPrompt(o) {
+  const pin = lockMode() === 'pin', len = (S.meta && S.meta.len) || 6;
+  const canBio = !!(o.bio && BM && bio.available && bio.saved && S.prefs.bio);
+  const bioIc = ic(bio.type === 'face' ? 'face' : 'finger');
+  cin.innerHTML = `${o.cancel ? backBtn('Cancel') : ''}
+    <div class="stage${pin ? ' sm' : ''}">${stk(o.sticker, 'float')}</div>
+    ${pin ? `<div class="pin-wrap">
+        <h1 class="up">${o.title}</h1><p class="up" style="--d:40ms">${o.sub}</p>
+        <div class="pin-dots up" style="--d:80ms">${'<i></i>'.repeat(len)}</div>
+        <div class="cerr" id="uerr"></div>
+        ${keypadHtml(canBio ? `<button class="key fn" data-k="bio" aria-label="${bioName()}">${bioIc}</button>` : '')}
+        ${o.forgot ? '<button class="lnk" id="uforgot">Forgot passcode?</button>' : ''}
+      </div>` : `<div class="foot">
+        <h1 class="up">${o.title}</h1><p class="up" style="--d:60ms">${o.sub}</p>
+        <div class="up" style="--d:120ms">
+          <div class="gfield"><input id="up" type="password" placeholder="Passphrase" autocomplete="current-password">${eyeBtn('up')}</div>
+          <div class="cerr" id="uerr"></div>
+          <button class="btn white" id="ugo"><span>${o.cta || 'Unlock'}</span></button>
+          ${canBio ? `<button class="btn glass" id="ubio"><span>${bioIc} Use ${bioName()}</span></button>` : ''}
+          ${o.forgot ? '<button class="lnk" id="uforgot">Forgot passphrase?</button>' : ''}
+        </div></div>`}`;
+  if (!pin) bindEyes(cin);
+  const img = () => $('#coverIn .stage .stk');
+  const FACES = ['nope', 'shocked', 'angry', 'sob'];
+  let backT = 0, tickT = 0, kp = null;
+  const lockedFor = () => Math.max(0, Math.ceil((fails.get().until - Date.now()) / 1000));
+  const setLocked = on => { if (kp) kp.hold(on); else if ($('#up')) { $('#up').disabled = on; $('#ugo').disabled = on; } };
+  const countdown = () => {
+    clearInterval(tickT);
+    const run = () => {
+      const s = lockedFor(), err = $('#uerr');
+      if (!err || !err.isConnected) return clearInterval(tickT);
+      if (s <= 0) { clearInterval(tickT); setLocked(false); err.textContent = ''; return; }
+      setLocked(true); err.textContent = `Too many tries. Try again in ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+    };
+    run(); tickT = setInterval(run, 1000);
+  };
+  const fail = () => {
+    const f = fails.get(); f.n++; const w = failWait(f.n); if (w) f.until = Date.now() + w * 1000; fails.set(f);
+    swapStk(img(), FACES[Math.min(f.n - 1, FACES.length - 1)]);
+    clearTimeout(backT); backT = setTimeout(() => { if (img()) swapStk(img(), o.sticker); }, 2800);
+    H.note('error');
+    if (w) countdown(); else $('#uerr').textContent = pin ? 'Wrong passcode' : 'Wrong passphrase. Try again.';
+  };
+  const good = () => { clearTimeout(backT); clearInterval(tickT); fails.set({ n: 0, until: 0 }); };
+  const attempt = async secret => {
+    if (lockedFor()) { countdown(); return false; }
+    let r; try { r = await o.onSecret(secret); } catch (e) { r = false; }
+    if (r === null) return false;
+    if (r) good(); else fail();
+    return !!r;
   };
   const viaBio = async () => {
     const token = await bioAuth(); if (!token) return;
-    try { await openVault(fromB64(token)); win(); }
-    catch (e) { $('#uerr').textContent = `${cap(bioName())} unlock failed. Use your passphrase.`; }
+    try { if (await o.onBio(fromB64(token))) good(); } catch (e) { $('#uerr').textContent = `${cap(bioName())} didn't work. Use your ${pin ? 'passcode' : 'passphrase'}.`; }
   };
-  $('#ugo').onclick = go;
-  $('#up').onkeydown = e => { if (e.key === 'Enter') go(); };
-  if (canBio) { $('#ubio').onclick = viaBio; if (autoBio) setTimeout(viaBio, 500); }
-  $('#uforgot').onclick = () => resetVault();
+  if (pin) kp = keypad(cin, len, async (v, reset) => { $('#uerr').textContent = ''; if (!(await attempt(v))) reset(true); }, { bio: () => viaBio() });
+  else {
+    const go = async () => {
+      const pass = $('#up').value, btn = $('#ugo');
+      if (!pass) return shake($('#up'), 'Enter your passphrase.', $('#uerr'));
+      busy(btn, true); $('#uerr').textContent = '';
+      if (!(await attempt(pass))) { busy(btn, false); shake($('#up')); $('#up').select(); }
+    };
+    $('#ugo').onclick = go; $('#up').onkeydown = e => { if (e.key === 'Enter') go(); };
+    if (canBio) $('#ubio').onclick = () => viaBio();
+  }
+  if (o.cancel) $('#cBack').onclick = () => { clearInterval(tickT); o.cancel(); };
+  if (o.forgot) $('#uforgot').onclick = () => resetVault();
+  if (lockedFor()) countdown();
+  if (canBio && o.autoBio && !lockedFor()) setTimeout(viaBio, 500);
+}
+function renderUnlock(autoBio) {
+  const pin = lockMode() === 'pin';
+  const win = () => { H.note('success'); swapStk($('#coverIn .stage .stk'), 'party'); setTimeout(() => enterApp(false), 650); };
+  const open = async raw => { try { await openVault(raw); } catch (e) { toast("Couldn't open your vault. Check your connection.", 'err', 'oops'); return null; } win(); return true; };
+  renderSecretPrompt({
+    title: pin ? 'Enter passcode' : 'Welcome back', sub: pin ? 'Your codes are waiting.' : 'Enter your passphrase to unlock your codes.',
+    sticker: 'cool', bio: true, autoBio, forgot: true,
+    onSecret: async s => { let raw; try { raw = await unwrapMeta(S.meta, s); } catch (e) { return false; } return open(raw); },
+    onBio: raw => open(raw)
+  });
+}
+function backToApp(msg) { hideCover(); setTimeout(() => { $('#nav').classList.remove('off'); if (msg) toast(msg, 'ok', 'love'); }, 380); if (S.page === 'profile') renderProfile(); if (S.page === 'security') renderSecurity(); }
+function changeLock() {
+  const opts = { change: true, cancel: () => backToApp(), done: () => backToApp('Lock updated') };
+  closeSheet(); showCover();
+  if (lockMode() === 'none') return renderLockChoice(opts);
+  const pin = lockMode() === 'pin';
+  renderSecretPrompt({
+    title: pin ? 'Enter your passcode' : 'Enter your passphrase', sub: "Confirm it's you before changing the lock.", sticker: 'spy', cta: 'Continue', cancel: opts.cancel,
+    onSecret: async s => { try { await unwrapMeta(S.meta, s); } catch (e) { return false; } renderLockChoice(opts); return true; }
+  });
 }
 const cap = s => s[0].toUpperCase() + s.slice(1);
 
@@ -712,7 +870,7 @@ function enterApp(fresh) {
   }, 450);
 }
 function lock() {
-  if (!S.dek) return;
+  if (!S.dek || lockMode() === 'none') return;
   closeSheet(); if (S.sel) endSelect(); S.imgs.clear();
   S.dek = null; if (S.dekRaw) S.dekRaw.fill(0); S.dekRaw = null; S.accounts = []; keyCache.clear(); codeCache.clear(); S.live.clear(); S.reveal.clear();
   $('#codesBody').innerHTML = '';
@@ -754,6 +912,7 @@ function go(p, silent) {
   if (p === 'add') renderAdd();
   if (p === 'security') renderSecurity();
   if (p === 'profile') renderProfile();
+  if (p === 'add') heroAmb.start($('#heroAmb')); else if (p === 'profile') heroAmb.start($('#profAmb')); else heroAmb.stop();
   headerColor();
 }
 $$('.nav-it').forEach(b => b.onclick = () => go(b.dataset.go));
@@ -826,7 +985,7 @@ function renderCodes(animate) {
   const body = $('#codesBody');
   [...S.live.keys()].forEach(k => { if (k.startsWith('c:')) S.live.delete(k); });
   if (!S.accounts.length) {
-    body.innerHTML = `<div class="empty">${stk('empty')}<h3>No accounts yet</h3><p>Scan a QR code, paste a screenshot, or type a setup key to get your first code.</p><button class="btn primary" id="emptyAdd"><span>${ic('plus')} Add account</span></button></div>`;
+    body.innerHTML = `<div class="empty">${stk('egg', 'tap')}<h3>Nothing hatched yet</h3><p>Scan a QR code, paste a screenshot or type a setup key, and watch your first code hatch.</p><button class="btn primary" id="emptyAdd"><span>${ic('plus')} Add account</span></button></div>`;
     $('#emptyAdd').onclick = () => go('add');
     return;
   }
@@ -848,7 +1007,7 @@ function renderCodes(animate) {
     if (list.length) groups.push([S.q ? 'Results' : S.cat === 'fav' ? 'Favorites' : CATS[S.cat].n, sorted(list), true]);
   }
   if (!groups.length) {
-    body.innerHTML = `<div class="empty">${stk('search')}<h3>Nothing found</h3><p>No account matches “${esc(S.q)}”.</p></div>`;
+    body.innerHTML = `<div class="empty">${stk('detective', 'tap')}<h3>Nothing found</h3><p>No account matches “${esc(S.q)}”. Even the detective gave up.</p></div>`;
     return;
   }
   let n = 0;
@@ -1041,10 +1200,10 @@ async function copyCode(a, c) {
   H.note('success');
   $$('.o', c.code).forEach(o => o.remove()); c.code.classList.remove('roll', 'wave'); void c.code.offsetWidth; c.code.classList.add('wave');
   setTimeout(() => c.code.classList.remove('wave'), 900);
-  toast(`${title(a)} code copied`);
+  toast(`${title(a)} code copied`, 'ok', react());
   a.uses = (a.uses || 0) + 1; a.last = Date.now(); saveSoon();
   if (S.prefs.closeCopy && inTG) { saveVault(false).then(() => setTimeout(() => { try { tg.close(); } catch (e) {} }, 450)); return; }
-  if (!S.prefs.tips.long && S.accounts.length) { S.prefs.tips.long = 1; savePrefs(); setTimeout(() => toast('Tip: long-press an account for more options', 'info'), 2500); }
+  if (!S.prefs.tips.long && S.accounts.length) { S.prefs.tips.long = 1; savePrefs(); setTimeout(() => { if (S.dek) toast('Tip: swipe or long-press an account for more options', 'info'); }, 2500); }
 }
 
 $('#chips').addEventListener('click', e => {
@@ -1139,7 +1298,7 @@ function customizeSheet(a) {
   let tab = d.icon && d.icon.t === 'img' ? 'photo' : d.icon ? 'emoji' : 'emoji';
   const preview = () => d.icon && d.icon.t === 'img' && d.img ? `<div class="ava img" style="background-image:url('${d.img}')"></div>` : ava({ ...a, icon: d.icon && d.icon.t === 'emoji' ? d.icon : null, color: d.color });
   const b = openSheet(`
-    <div class="cz-prev" id="czPrev">${preview()}</div>
+    <div class="cz-prev" id="czPrev">${preview()}</div>${stk('painter', 'cz-deco')}
     <div class="sh-title" style="margin-bottom:12px">${esc(title(a))}</div>
     <div class="mseg wide" id="czTabs"><button data-t="emoji">${ic('smile')}Emoji</button><button data-t="photo">${ic('image')}Photo</button><button data-t="color">${ic('palette')}Color</button></div>
     <div id="czPane"></div>
@@ -1209,7 +1368,7 @@ $('#bulk').addEventListener('click', async e => {
   if (b.dataset.b === 'fav') { const v = !list.every(a => a.fav); list.forEach(a => a.fav = v); saveVault(); H.note('success'); toast(v ? `${list.length} added to Favorites` : `${list.length} removed from Favorites`); renderCodes(false); updateBulk(); }
   if (b.dataset.b === 'move') pickList('Move to category', Object.entries(CATS).map(([k, c]) => [k, c.n]), null, v => { list.forEach(a => a.cat = v); saveVault(); toast(`Moved to ${CATS[v].n}`); renderCodes(false); updateBulk(); });
   if (b.dataset.b === 'del') {
-    const ok = await confirmDanger({ title: `Delete ${list.length} account${list.length > 1 ? 's' : ''}?`, text: "Make sure you've turned off 2FA on those sites or moved them elsewhere, or you could be locked out.", ok: 'Delete', sticker: 'broom' });
+    const ok = await confirmDanger({ title: `Delete ${list.length} account${list.length > 1 ? 's' : ''}?`, text: "Make sure you've turned off 2FA on those sites or moved them elsewhere, or you could be locked out.", ok: 'Delete', sticker: 'skull' });
     if (!ok) return;
     const set = new Set(ids);
     list.forEach(a => { if (a.icon && a.icon.t === 'img') { S.imgs.delete(a.id); saveImage(a, null); } });
@@ -1255,7 +1414,7 @@ function qrSvg(text) {
 }
 function qrSheet(a) {
   const b = openSheet(`
-    <div class="sh-title">Transfer ${esc(title(a))}</div>
+    <div class="sh-hero sm">${stk('family')}<h3>Transfer ${esc(title(a))}</h3></div>
     <div class="qrbox veil" id="qrb">${qrSvg(toUri(a))}<div class="veil-b">${ic('eye')}<span>Tap to reveal</span></div></div>
     <p class="note" style="text-align:center;padding:0 12px 16px">Scan this with another authenticator app to copy the account there. Anyone who scans it can generate your codes, so don't share it.</p>
     <button class="btn tinted" id="qCopy"><span>${ic('copy')} Copy setup key</span></button>`);
@@ -1284,8 +1443,8 @@ const canScanTG = !!(inTG && MOBILE && ver('6.4'));
 const MODES = ['scan', 'image', 'key'];
 const ADD = {
   scan: { s: 'scan', h: 'Scan a QR code', p: 'Point your camera at the QR code shown when you turn on two-factor authentication.' },
-  image: { s: 'image', h: 'Use a screenshot', p: 'Paste or drop a screenshot of the QR code. It never leaves your device.' },
-  key: { s: 'key', h: 'Enter a setup key', p: "Can't scan? Most sites show a text key under the QR code." }
+  image: { s: 'selfie', h: 'Use a screenshot', p: 'Paste or drop a screenshot of the QR code. It never leaves your device.' },
+  key: { s: 'hacker', h: 'Enter a setup key', p: "Can't scan? Most sites show a text key under the QR code." }
 };
 let addInit = false;
 function renderAdd() {
@@ -1441,7 +1600,7 @@ async function handleImage(file) {
   catch (e) {
     toast(e.message, 'err'); H.note('error');
     const dic = d && $('.dic', d);
-    if (dic) { const keep = dic.outerHTML; dic.outerHTML = stk('cry', 'pop'); setTimeout(() => { const s = $('#drop .stk'); if (s) s.outerHTML = keep; }, 2600); }
+    if (dic) { const keep = dic.outerHTML; dic.outerHTML = stk('cringe', 'pop'); setTimeout(() => { const s = $('#drop .stk'); if (s) s.outerHTML = keep; }, 2600); }
   }
   finally { if (d) d.classList.remove('over'); }
 }
@@ -1462,7 +1621,7 @@ async function addAccounts(list) {
   const batch = list.batch, skipped = list.skipped || 0;
   const exists = a => S.accounts.some(x => x.secret === a.secret && x.issuer === a.issuer && x.name === a.name);
   const fresh = list.filter(a => !exists(a));
-  if (!fresh.length) { toast(list.length > 1 ? 'Those accounts are already here' : 'That account is already here', 'info'); H.note('warning'); return; }
+  if (!fresh.length) { toast(list.length > 1 ? 'Those accounts are already here' : 'That account is already here', 'info', 'stare'); H.note('warning'); return; }
   for (const a of fresh) await otpAt(a, stepOf(a));
   for (const a of fresh) { if (a._img) { S.imgs.set(a.id, a._img); saveImage(a, a._img); } delete a._img; }
   S.accounts.push(...fresh);
@@ -1476,7 +1635,7 @@ function addedSheet(fresh, dup, skipped, batch) {
   const more = batch && batch.size > 1 && batch.index < batch.size - 1;
   const notes = [dup && `${dup} already in your vault`, skipped && `${skipped} not supported`].filter(Boolean).join(' · ');
   const b = openSheet(`
-    <div class="sh-hero">${stk(one ? 'party' : 'champ')}<h3>${one ? 'Account added' : `${fresh.length} accounts added`}</h3>
+    <div class="sh-hero">${stk(one ? 'cake' : 'champ')}<h3>${one ? 'Account added' : `${fresh.length} accounts added`}</h3>
       <p>${more ? `That was code ${batch.index + 1} of ${batch.size}. Scan the next one to bring the rest.` : one ? 'Tap the code anytime to copy it.' : 'All set. Your codes are ready.'}${notes ? `<br>${notes}` : ''}</p></div>
     <div class="card">${(one ? fresh : fresh.slice(0, 4)).map(x => rowHtml(x, -1)).join('')}
       ${fresh.length > 4 ? `<div class="li static"><div class="lt" style="color:var(--hint);padding-left:59px">and ${fresh.length - 4} more</div></div>` : ''}</div>
@@ -1506,10 +1665,14 @@ const AUTOLOCK = [[0, 'Immediately'], [60, 'After 1 minute'], [300, 'After 5 min
 const alLabel = v => (AUTOLOCK.find(x => x[0] === v) || AUTOLOCK[2])[1];
 function checks() {
   const p = S.prefs, list = [];
-  list.push({ id: 'pass', ok: p.strength >= 3, t: p.strength >= 3 ? 'Strong passphrase' : 'Passphrase could be stronger', s: 'Protects your vault if your Telegram is compromised', tile: '#5856D6', i: 'key', fix: changePassSheet });
-  if (BM && bio.available) list.push({ id: 'bio', ok: !!(p.bio && bio.saved), t: `${cap(bioName())} unlock`, s: 'Faster and safer than typing your passphrase', tile: '#FF2D55', i: bio.type === 'face' ? 'face' : 'finger', fix: toggleBio });
+  const m = lockMode(), len = (S.meta && S.meta.len) || 0;
+  list.push({ id: 'pass', ok: m === 'pass' ? p.strength >= 3 : m === 'pin' ? len >= 6 : false,
+    t: m === 'none' ? 'No lock' : m === 'pin' ? `${len}-digit passcode` : p.strength >= 3 ? 'Strong passphrase' : 'Passphrase could be stronger',
+    s: m === 'none' ? 'Anyone who opens your Telegram can see your codes' : m === 'pin' ? (len >= 6 ? 'Good for every day. A passphrase is even stronger.' : 'Use 6 or 8 digits, or a passphrase') : 'Protects your vault if your Telegram is compromised',
+    tile: '#5856D6', i: 'key', fix: changeLock });
+  if (m !== 'none' && BM && bio.available) list.push({ id: 'bio', ok: !!(p.bio && bio.saved), t: `${cap(bioName())} unlock`, s: 'Faster and safer than typing your passphrase', tile: '#FF2D55', i: bio.type === 'face' ? 'face' : 'finger', fix: toggleBio });
   list.push({ id: 'backup', ok: !!p.lastBackup && p.lastBackup >= p.lastChange, t: p.lastBackup ? (p.lastBackup >= p.lastChange ? 'Backup up to date' : 'Backup is out of date') : 'No backup yet', s: 'An encrypted copy you keep somewhere safe', tile: '#34C759', i: 'up', fix: exportSheet });
-  list.push({ id: 'lock', ok: p.autolock >= 0 && p.autolock <= 300, t: 'Auto-lock', s: alLabel(p.autolock), tile: '#FF9500', i: 'timer', fix: autolockSheet });
+  if (m !== 'none') list.push({ id: 'lock', ok: p.autolock >= 0 && p.autolock <= 300, t: 'Auto-lock', s: alLabel(p.autolock), tile: '#FF9500', i: 'timer', fix: autolockSheet });
   list.push({ id: 'hide', ok: !!p.hide, t: 'Hide codes on screen', s: 'Recommended on shared or public computers', tile: '#8E8E93', i: 'eyeoff', fix: () => setHide(true) });
   if (S.clock.state !== 'unknown') list.push({ id: 'clock', ok: true, t: S.clock.state === 'fixed' ? 'Clock corrected' : 'Clock in sync', s: S.clock.state === 'fixed' ? `Your device is ${Math.abs(Math.round(S.clock.off / 1000))}s ${S.clock.off > 0 ? 'behind' : 'ahead'}. Codes are adjusted.` : 'Codes match the server time', tile: '#32ADE6', i: 'clock' });
   return list;
@@ -1518,7 +1681,7 @@ let lastScore = 0, partied = false;
 function renderSecurity() {
   const list = checks(), passed = list.filter(c => c.ok).length, score = Math.round(passed / list.length * 100);
   const label = score >= 85 ? 'Excellent' : score >= 65 ? 'Good' : score >= 40 ? 'Fair' : 'At risk';
-  const mood = score >= 85 ? 'crew' : score >= 40 ? 'think' : 'sad';
+  const mood = score >= 85 ? 'boss' : score >= 65 ? 'nerd' : score >= 40 ? 'think' : 'battery';
   const cats = new Set(S.accounts.map(a => a.cat)).size;
   const RS = 2 * Math.PI * 34;
   $('#secBody').innerHTML = `
@@ -1562,8 +1725,9 @@ function renderProfile() {
   const { u, name, html } = renderUser(), p = S.prefs;
   const fsOK = inTG && ver('8.0') && MOBILE, homeOK = inTG && ver('8.0') && homeStatus !== 'unsupported';
   $('#profBody').innerHTML = `
-    <div class="prof">${html}<div class="prof-name">${esc(name)}</div>${u && u.username ? `<div class="prof-user">@${esc(u.username)}</div>` : ''}</div>
-    <div class="card vault-card up"><span class="tile" style="background:var(--accent)">${ic('shield')}</span><div><small>Your vault</small><b>${S.accounts.length} account${S.accounts.length === 1 ? '' : 's'} · AES-256 encrypted</b></div></div>
+    <div class="prof"><div class="rays a"></div><div class="rays b"></div><div class="glow"></div><canvas class="amb" id="profAmb"></canvas>
+      <div class="prof-in">${html}<div class="prof-name">${esc(name)}</div>${u && u.username ? `<div class="prof-user">@${esc(u.username)}</div>` : ''}</div></div>
+    <div class="card vault-card up"><span class="tile" style="background:var(--accent)">${ic('shield')}</span><div><small>Your vault</small><b>${S.accounts.length} account${S.accounts.length === 1 ? '' : 's'} · ${lockMode() === 'none' ? 'no lock' : 'AES-256 encrypted'}</b></div>${stk('vip')}</div>
 
     <div class="grp-h">Codes</div>
     <div class="card">
@@ -1577,10 +1741,10 @@ function renderProfile() {
 
     <div class="grp-h">Security</div>
     <div class="card">
-      ${BM && bio.available ? swRow('pBio', '#FF2D55', bio.type === 'face' ? 'face' : 'finger', `${cap(bioName())} unlock`, p.bio && bio.saved) : ''}
-      ${goRow('pLock', '#FF9500', 'timer', 'Auto-lock', alLabel(p.autolock).replace('After ', ''))}
+      ${goRow('pLockType', '#5856D6', 'key', 'Lock', lockMode() === 'none' ? 'Off' : lockMode() === 'pin' ? `Passcode · ${S.meta.len}` : 'Passphrase')}
+      ${lockMode() !== 'none' && BM && bio.available ? swRow('pBio', '#FF2D55', bio.type === 'face' ? 'face' : 'finger', `${cap(bioName())} unlock`, p.bio && bio.saved) : ''}
+      ${lockMode() !== 'none' ? goRow('pLock', '#FF9500', 'timer', 'Auto-lock', alLabel(p.autolock).replace('After ', '')) : ''}
       ${swRow('pHide', '#8E8E93', 'eyeoff', 'Hide codes', !!p.hide, 'Show a code only when you tap it')}
-      ${goRow('pPass', '#5856D6', 'key', 'Change passphrase')}
     </div>
 
     <div class="grp-h">Appearance</div>
@@ -1595,8 +1759,10 @@ function renderProfile() {
     <div class="card">
       ${fsOK ? swRow('pFs', '#007AFF', 'expand', 'Full screen', !!(tg.isFullscreen || p.fs)) : ''}
       ${homeOK ? goRow('pHome', '#34C759', 'home', homeStatus === 'added' ? 'On your home screen' : 'Add to Home Screen') : ''}
-      ${BOT ? goRow('pInvite', '#FF9500', 'invite', 'Invite friends', '', 'Share the bot in a chat') : ''}
-      ${BOT ? goRow('pStars', '#FFB800', 'star', 'Support with Stars', '', 'Tip the app with Telegram Stars') : ''}
+    </div>` : ''}
+    ${BOT ? `<div class="duo">
+      <button class="promo" id="pInvite">${stk('friends')}<b>Invite friends</b><small>Share the bot in a chat</small></button>
+      <button class="promo gold" id="pStars">${stk('money')}<b>Tip with Stars</b><small>Keep the app free</small></button>
     </div>` : ''}
 
     <div class="grp-h">Backup</div>
@@ -1607,10 +1773,10 @@ function renderProfile() {
     </div>
 
     <div class="card" style="margin-top:24px">
-      <button class="li accent" id="pLockNow"><span class="tile" style="background:var(--accent)">${ic('lock')}</span><div class="lt">Lock now</div></button>
+      ${lockMode() !== 'none' ? `<button class="li accent" id="pLockNow"><span class="tile" style="background:var(--accent)">${ic('lock')}</span><div class="lt">Lock now</div></button>` : ''}
       <button class="li danger" id="pReset"><span class="tile" style="background:#FF3B30">${ic('reset')}</span><div class="lt">Reset vault</div></button>
     </div>
-    <p class="note" style="text-align:center;padding-top:18px">Authenticator ${VERSION} · Codes are generated on this device and your keys are encrypted with your passphrase before syncing.</p>`;
+    <p class="note" style="text-align:center;padding-top:18px">Authenticator ${VERSION} · Codes are generated on this device${lockMode() === 'none' ? '' : ' and your keys are encrypted with your lock before syncing'}.</p>`;
   const flip = (id, key, after) => { const el = $('#' + id); if (!el) return; el.onclick = () => { p[key] = !(p[key] !== false && p[key] !== undefined ? p[key] : false); $('.sw', el).classList.toggle('on', !!p[key]); H.sel(); savePrefs(); if (after) after(p[key]); }; };
   const flipDef = (id, key, after) => { const el = $('#' + id); if (!el) return; el.onclick = () => { p[key] = p[key] === false; $('.sw', el).classList.toggle('on', p[key]); H.sel(); savePrefs(); if (after) after(p[key]); }; };
   flipDef('pNext', 'next', () => S.live.forEach(c => c.secs = -1));
@@ -1621,9 +1787,9 @@ function renderProfile() {
   $$('#pTheme button').forEach(b => { b.classList.toggle('on', b.dataset.v === p.theme); b.onclick = e => setTheme(b.dataset.v, e); });
   $$('#pAccent .swc').forEach(b => b.onclick = e => setAccent(b.dataset.v, e));
   if ($('#pBio')) $('#pBio').onclick = toggleBio;
-  $('#pLock').onclick = autolockSheet;
+  if ($('#pLock')) $('#pLock').onclick = autolockSheet;
   $('#pHide').onclick = () => setHide(!p.hide);
-  $('#pPass').onclick = changePassSheet;
+  $('#pLockType').onclick = changeLock;
   if ($('#pFs')) $('#pFs').onclick = () => setFullscreen(!tg.isFullscreen);
   if ($('#pHome')) $('#pHome').onclick = () => { try { tg.addToHomeScreen(); } catch (e) {} };
   if ($('#pInvite')) $('#pInvite').onclick = inviteFriends;
@@ -1631,7 +1797,7 @@ function renderProfile() {
   $('#pExp').onclick = exportSheet;
   $('#pImp').onclick = importSheet;
   $('#pGA').onclick = () => { S.addMode = MOBILE ? 'scan' : 'image'; go('add'); };
-  $('#pLockNow').onclick = lock;
+  if ($('#pLockNow')) $('#pLockNow').onclick = lock;
   $('#pReset').onclick = () => resetVault();
 }
 function setAccent(k, ev) {
@@ -1683,7 +1849,7 @@ function setHide(on) {
   S.prefs.hide = on; savePrefs(); S.reveal.clear(); S.live.forEach(c => c.shown = '');
   S.live.forEach(c => { const a = byId(c.id); if (a && c.val) paint(c, a, true); });
   const sw = $('#pHide .sw'); if (sw) sw.classList.toggle('on', on);
-  H.sel(); if (on) toast('Codes hidden. Tap one to reveal it.', 'info');
+  H.sel(); if (on) toast('Codes hidden. Tap one to reveal it.', 'info', 'smug');
   if (S.page === 'security') renderSecurity();
 }
 async function toggleBio() {
@@ -1702,24 +1868,6 @@ function autolockSheet() {
   }, 'sleep');
 }
 function passField(id, ph) { return `<label><span class="fl">${ph}</span><input id="${id}" type="password" placeholder="${ph}" autocomplete="off"></label>`; }
-function changePassSheet() {
-  const b = openSheet(`
-    <div class="sh-hero">${stk('spy')}<h3>Change passphrase</h3><p>Your codes stay the same. Old backups still open with the old passphrase.</p></div>
-    <div class="fgroup">${passField('cp0', 'Current passphrase')}${passField('cp1', 'New passphrase')}${passField('cp2', 'Repeat new passphrase')}</div>
-    <div class="ferr" id="cpErr"></div>
-    <button class="btn primary" id="cpGo"><span>Change passphrase</span></button>`);
-  $('#cpGo', b).onclick = async () => {
-    const o = $('#cp0').value, n = $('#cp1').value, r = $('#cp2').value, btn = $('#cpGo');
-    if (n.length < 6) return shake($('#cp1').closest('label'), 'Use at least 6 characters.', $('#cpErr'));
-    if (n !== r) return shake($('#cp2').closest('label'), "New passphrases don't match.", $('#cpErr'));
-    busy(btn, true);
-    try { await unwrapMeta(S.meta, o); } catch (e) { busy(btn, false); return shake($('#cp0').closest('label'), 'Current passphrase is wrong.', $('#cpErr')); }
-    S.meta = await wrapMeta(n, S.dekRaw); await kv.set('vmeta', JSON.stringify(S.meta));
-    S.prefs.strength = strength(n); await savePrefs();
-    closeSheet(); H.note('success'); toast('Passphrase changed');
-    if (S.page === 'security') renderSecurity();
-  };
-}
 async function makeBackup(pass) {
   const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
   const key = await kekFrom(pass, salt);
@@ -1739,17 +1887,22 @@ function exportSheet() {
   const b = openSheet(`
     <div class="sh-hero" id="exHero">${stk('note')}<h3>Export backup</h3><p>Creates an encrypted copy of all your accounts. Save it in Saved Messages or a notes app.</p></div>
     <div id="exStep">
-      <div class="fgroup">${passField('exP', 'Your passphrase')}</div>
+      <div class="fgroup">${lockMode() === 'pass' ? passField('exP', 'Your passphrase') : passField('exP', 'Choose a backup password') + passField('exP2', 'Repeat backup password')}</div>
+      ${lockMode() === 'pass' ? '' : '<p class="note" style="padding:0 6px 10px">You\'ll need this password to restore the backup. At least 6 characters.</p>'}
       <div class="ferr" id="exErr"></div>
       <button class="btn primary" id="exGo"><span>Create backup</span></button>
     </div>`);
   $('#exGo', b).onclick = async () => {
     const pass = $('#exP').value, btn = $('#exGo');
+    if (lockMode() !== 'pass') {
+      if (pass.length < 6) return shake($('#exP').closest('label'), 'Use at least 6 characters.', $('#exErr'));
+      if (pass !== $('#exP2').value) return shake($('#exP2').closest('label'), "Passwords don't match.", $('#exErr'));
+    }
     busy(btn, true);
-    try { await unwrapMeta(S.meta, pass); } catch (e) { busy(btn, false); return shake($('#exP').closest('label'), 'Wrong passphrase.', $('#exErr')); }
+    if (lockMode() === 'pass') { try { await unwrapMeta(S.meta, pass); } catch (e) { busy(btn, false); return shake($('#exP').closest('label'), 'Wrong passphrase.', $('#exErr')); } }
     const code = await makeBackup(pass);
     S.prefs.lastBackup = Date.now(); await savePrefs();
-    $('#exHero').innerHTML = `${stk('love')}<h3>Backup ready</h3><p>It opens only with the passphrase you just used.</p>`;
+    $('#exHero').innerHTML = `${stk('love')}<h3>Backup ready</h3><p>It opens only with the ${lockMode() === 'pass' ? 'passphrase' : 'password'} you just used.</p>`;
     const step = $('#exStep'); step.classList.add('fade-in');
     step.innerHTML = `
       <div class="fgroup"><label><span class="fl">Backup · ${S.accounts.length} accounts</span><textarea class="bk-text" readonly>${code}</textarea></label></div>
@@ -1767,10 +1920,10 @@ function exportSheet() {
 }
 function importSheet() {
   const b = openSheet(`
-    <div class="sh-hero">${stk('data')}<h3>Import backup</h3><p>Paste a backup you exported earlier. Accounts you already have are skipped.</p></div>
+    <div class="sh-hero">${stk('lift')}<h3>Import backup</h3><p>Paste a backup you exported earlier. Accounts you already have are skipped.</p></div>
     <div class="fgroup">
       <label><span class="fl">Backup</span><textarea id="imT" class="bk-text" placeholder="A2F1.…"></textarea></label>
-      ${passField('imP', 'Passphrase used for this backup')}
+      ${passField('imP', 'Password or passphrase of this backup')}
     </div>
     <div class="ferr" id="imErr"></div>
     <button class="btn primary" id="imGo"><span>Import</span></button>`);
@@ -1793,7 +1946,7 @@ async function resetVault() {
   Object.assign(S.prefs, { bio: false, lastBackup: 0, lastChange: 0, strength: 0, tips: {} }); await savePrefs();
   S.meta = null; S.chunks = 0;
   if (S.dek) { S.dek = null; S.dekRaw && S.dekRaw.fill(0); S.dekRaw = null; S.accounts = []; keyCache.clear(); codeCache.clear(); S.live.clear(); }
-  closeSheet(); showCover(); renderSetup(); H.note('warning');
+  closeSheet(); showCover(); renderLockChoice(); H.note('warning');
 }
 
 /* ======================================================================
@@ -1823,15 +1976,27 @@ if (tg && ver('7.0')) { try { tg.SettingsButton.show(); tg.SettingsButton.onClic
    Boot
    ====================================================================== */
 $$('[data-ic]').forEach(el => { el.outerHTML = ic(el.dataset.ic, el.className); });
+document.addEventListener('click', e => {
+  const img = e.target.closest('img.stk'); if (!img || img.closest('button') || img.closest('.hero-stk')) return;
+  const tr = img.closest('.track'); if (tr && tr.dataset.moved === '1') return;
+  const shown = new Set($$('img.stk').map(i => i.getAttribute('src')));
+  const pool = FUN.filter(n => !shown.has(`stickers/${n}.webp`));
+  const n = pool[Math.floor(Math.random() * pool.length)]; if (!n) return;
+  H.impact('soft'); swapStk(img, n);
+});
 (async function boot() {
   applyTheme();
-  ambient.start();
+  ambient.start($('#ambient'));
   try { await loadMeta(); } catch (e) { console.error(e); }
   applyTheme(); applyInsets();
   if (S.prefs.fs && inTG && MOBILE && ver('8.0') && !tg.isFullscreen) { try { tg.requestFullscreen(); } catch (e) {} }
   await bioInit();
   if (!S.prefs.onboarded && !S.meta) renderOnboarding();
-  else if (!S.meta) renderSetup();
+  else if (!S.meta) renderLockChoice();
+  else if (lockMode() === 'none') {
+    try { await openVault(fromB64(S.meta.raw)); enterApp(false); }
+    catch (e) { renderLockChoice(); toast("Couldn't open your vault. Check your connection.", 'err', 'oops'); }
+  }
   else renderUnlock(true);
 })();
 
