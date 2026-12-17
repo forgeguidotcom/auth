@@ -9,6 +9,7 @@ index.html        the mini app
 css/app.css       styles
 js/app.js         app logic (codes, vault, UI)
 lib/              jsQR (QR reading) and qrcode-generator (QR drawing), both MIT
+js/icons.js       Lucide icons (ISC licence, see lib/LUCIDE-LICENSE.txt)
 stickers/         animated Utya stickers
 bot/              the bot that opens the app
 ```
