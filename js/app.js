@@ -366,6 +366,35 @@ const THEMES = {
   dark: { page: '#0E1621', card: '#17212B', text: '#F5F5F5', hint: '#7D8B99', sep: 'rgba(255,255,255,.08)', fill: 'rgba(255,255,255,.07)', fill2: 'rgba(255,255,255,.15)', accent: '#3390EC', link: '#5EADFF', soft: 'rgba(51,144,236,.16)', press: 'rgba(255,255,255,.04)', glass: 'rgba(23,33,43,.8)', glassB: 'rgba(255,255,255,.07)', shadow: '0 10px 30px rgba(0,0,0,.4)', scheme: 'dark' }
 };
 let T = THEMES.light;
+function hexHsl(hex) {
+  const [r, g, b] = hexToRgb(hex).map(v => v / 255), mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2;
+  if (mx === mn) return [0, 0, l * 100];
+  const d = mx - mn, s = l > .5 ? d / (2 - mx - mn) : d / (mx + mn);
+  const h = mx === r ? (g - b) / d + (g < b ? 6 : 0) : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return [h * 60, s * 100, l * 100];
+}
+let NIGHT = { bg0: '#00203F', dot: '205,100%,81%' };
+function nightPalette(hex) {
+  if (!hex || hex.toUpperCase() === '#007AFF') return null; // Telegram blue keeps the original look
+  const [h0, s0] = hexHsl(hex), h = Math.round(h0), s = Math.round(Math.min(100, Math.max(s0, 18))), sh = (h - 6 + 360) % 360;
+  const L = (hh, ss, ll) => `hsl(${hh},${ss}%,${ll}%)`;
+  return {
+    bg0: L(h, s, 12), bg1: L(h, s, 16), bg2: L(sh, s, 31), bg3: L(sh, s, 40), bg4: L(sh, s, 49),
+    ray1: `hsla(${h},${s}%,64%,.13)`, ray2: `hsla(${h},${s}%,77%,.08)`, ray3: `hsla(${sh},${s}%,50%,.14)`, ray4: `hsla(${h},${s}%,81%,.07)`,
+    glowc: `hsla(${sh},${s}%,58%,.55)`, dot: `${h},${s}%,81%`
+  };
+}
+function applyNight() {
+  const acc = ACCENTS[S.prefs.accent], pal = nightPalette(acc && acc[0]), r = document.documentElement.style;
+  const keys = ['bg0', 'bg1', 'bg2', 'bg3', 'bg4', 'ray1', 'ray2', 'ray3', 'ray4', 'glowc'];
+  if (pal) keys.forEach(k => r.setProperty('--' + k, pal[k])); else keys.forEach(k => r.removeProperty('--' + k));
+  NIGHT = pal ? { bg0: hslHex(pal.bg0), dot: pal.dot } : { bg0: '#00203F', dot: '205,100%,81%' };
+}
+function hslHex(hsl) {
+  const [h, s, l] = hsl.match(/[\d.]+/g).map(Number), a = s / 100 * Math.min(l / 100, 1 - l / 100);
+  const f = n => { const k = (n + h / 30) % 12, c = l / 100 - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)); return Math.round(c * 255).toString(16).padStart(2, '0'); };
+  return '#' + f(0) + f(8) + f(4);
+}
 const ACCENTS = {
   blue: ['#007AFF', '#3390EC', '#5EADFF'], cyan: ['#00A5D8', '#1FA9D6', '#5CCBF0'], green: ['#25A244', '#3BAA55', '#6BD383'],
   purple: ['#7E5BEF', '#8C6CF0', '#B39CFF'], pink: ['#E0457B', '#E25A8A', '#FF8AB3'], orange: ['#F07A00', '#F08A1E', '#FFB060'],
@@ -394,6 +423,7 @@ function applyTheme() {
   document.documentElement.style.setProperty('--hero2', mix(T.accent, .35));
   document.body.classList.remove('size-s', 'size-m', 'size-l'); document.body.classList.add('size-' + (S.prefs.size || 'm'));
   HAPTICS = S.prefs.haptics !== false;
+  applyNight();
   const r = document.documentElement.style;
   for (const k of ['page', 'card', 'text', 'hint', 'sep', 'fill', 'fill2', 'accent', 'link', 'soft', 'press', 'glass', 'shadow']) r.setProperty('--' + k, T[k]);
   r.setProperty('--glassB', T.glassB); r.colorScheme = T.scheme;
@@ -404,7 +434,7 @@ function applyTheme() {
 function headerColor() {
   if (!tg || !ver('6.9')) return;
   const cover = !$('#cover').classList.contains('gone');
-  const c = cover || S.page === 'add' || S.page === 'profile' ? '#00203F' : T.page;
+  const c = cover || S.page === 'add' || S.page === 'profile' ? NIGHT.bg0 : T.page;
   try { tg.setHeaderColor(c); } catch (e) {}
 }
 
@@ -454,7 +484,7 @@ function makeAmbient(count = 34) {
       d.y -= d.v; if (d.y < -.05) { d.y = 1.05; d.x = Math.random(); }
       const a = .25 + .55 * (.5 + .5 * Math.sin(t / 900 + d.p));
       ctx.beginPath(); ctx.arc(d.x * W + Math.sin(t / 2400 + d.p) * 8, d.y * Hh, d.r, 0, 6.28);
-      ctx.fillStyle = `rgba(160,215,255,${a})`; ctx.fill();
+      ctx.fillStyle = `hsla(${NIGHT.dot},${a})`; ctx.fill();
     }
     raf = requestAnimationFrame(loop);
   }
