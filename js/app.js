@@ -9,10 +9,14 @@ const tg = window.Telegram && window.Telegram.WebApp;
 const inTG = !!(tg && tg.initData);
 const ver = v => !!(tg && tg.isVersionAtLeast && tg.isVersionAtLeast(v));
 const MOBILE = inTG && /^(android|android_x|ios)$/.test(tg.platform || '');
+const CFG = window.APP_CONFIG || {};
+const BOT = String(CFG.bot || '').replace(/^@/, '');
+const VERSION = '3.0';
+let HAPTICS = true;
 const H = {
-  impact(s = 'light') { try { tg.HapticFeedback.impactOccurred(s); } catch (e) {} },
-  note(t) { try { tg.HapticFeedback.notificationOccurred(t); } catch (e) {} },
-  sel() { try { tg.HapticFeedback.selectionChanged(); } catch (e) {} }
+  impact(s = 'light') { if (HAPTICS) try { tg.HapticFeedback.impactOccurred(s); } catch (e) {} },
+  note(t) { if (HAPTICS) try { tg.HapticFeedback.notificationOccurred(t); } catch (e) {} },
+  sel() { if (HAPTICS) try { tg.HapticFeedback.selectionChanged(); } catch (e) {} }
 };
 if (tg) { try { tg.ready(); tg.expand(); if (ver('7.7')) tg.disableVerticalSwipes(); } catch (e) {} }
 
@@ -70,7 +74,13 @@ function avaBg(a) {
 }
 const title = a => a.issuer || a.name || 'Account';
 const initial = a => { const t = title(a).trim(); const m = t.match(/[\p{L}\p{N}]/u); return m ? m[0].toUpperCase() : '?'; };
-const ava = (a, cls = '') => `<div class="ava ${cls}" style="background:${avaBg(a)}">${esc(initial(a))}</div>`;
+function ava(a, cls = '') {
+  const icn = a.icon, img = icn && icn.t === 'img' ? S.imgs.get(a.id) : null;
+  if (img) return `<div class="ava img ${cls}" style="background-image:url('${img}')"></div>`;
+  const bg = a.color ? `linear-gradient(150deg, ${mix(a.color, .28)}, ${a.color})` : avaBg(a);
+  if (icn && icn.t === 'emoji') return `<div class="ava emo ${cls}" style="background:${bg}"><span>${esc(icn.v)}</span></div>`;
+  return `<div class="ava ${cls}" style="background:${bg}">${esc(initial(a))}</div>`;
+}
 
 /* ======================================================================
    OTP engine
@@ -113,7 +123,7 @@ async function otpAt(a, step) {
 const now = () => Date.now() + S.offset;
 const stepOf = (a, t = now()) => Math.floor(t / 1000 / a.period);
 function fmt(code, a) {
-  if (a.type === 'steam' || code.length < 6) return code;
+  if (a.type === 'steam' || code.length < 6 || S.prefs.group === false) return code;
   const cut = code.length === 8 ? 4 : 3;
   return code.slice(0, cut) + ' ' + code.slice(cut);
 }
@@ -210,6 +220,10 @@ const kv = {
     if (CLOUD) tg.CloudStorage.setItem(k, v, e => e ? rej(e) : res());
     else { try { localStorage.setItem('a2f_' + k, v); res(); } catch (e) { rej(e); } }
   }); },
+  keys() { return new Promise(res => {
+    if (CLOUD) { try { tg.CloudStorage.getKeys((e, k) => res(e ? [] : k || [])); } catch (e) { res([]); } }
+    else { const k = []; try { for (let i = 0; i < localStorage.length; i++) { const x = localStorage.key(i); if (x.startsWith('a2f_')) k.push(x.slice(4)); } } catch (e) {} res(k); }
+  }); },
   del(keys) { return new Promise((res, rej) => {
     if (!keys.length) return res();
     if (CLOUD) tg.CloudStorage.removeItems(keys, e => e ? rej(e) : res());
@@ -222,7 +236,9 @@ const CHUNK = 3800;
    State
    ====================================================================== */
 const S = {
-  prefs: { onboarded: false, theme: 'light', hide: false, autolock: 300, lastBackup: 0, lastChange: 0, strength: 0, sort: 'custom', bio: false, tips: {} },
+  prefs: { onboarded: false, theme: 'light', hide: false, autolock: 300, lastBackup: 0, lastChange: 0, strength: 0, sort: 'custom', bio: false, tips: {},
+    accent: 'blue', next: true, group: true, size: 'm', haptics: true, closeCopy: false, fs: false },
+  imgs: new Map(), sel: null,
   meta: null, chunks: 0, dek: null, dekRaw: null, accounts: [],
   page: 'codes', cat: 'all', q: '', offset: 0, chipPos: null, picking: 0, clock: { state: 'unknown' },
   live: new Map(), reveal: new Map(), hiddenAt: 0, addMode: 'scan'
@@ -251,17 +267,40 @@ async function loadMeta() {
   S.meta = r.vmeta ? JSON.parse(r.vmeta) : null;
   S.chunks = parseInt(r.vault_n || '0', 10) || 0;
 }
+const blobN = new Map();
+async function getBlob(prefix, key = S.dek) {
+  const n = parseInt((await kv.get([prefix + '_n']))[prefix + '_n'] || '0', 10) || 0;
+  blobN.set(prefix, n);
+  if (!n) return null;
+  const keys = [...Array(n).keys()].map(i => prefix + '_' + i);
+  const v = await kv.get(keys);
+  const all = fromB64(keys.map(k => v[k] || '').join(''));
+  return dec.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: all.slice(0, 12) }, key, all.slice(12)));
+}
+async function putBlob(prefix, str) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, S.dek, enc.encode(str)));
+  const all = new Uint8Array(12 + ct.length); all.set(iv); all.set(ct, 12);
+  const b = toB64(all), n = Math.ceil(b.length / CHUNK), old = blobN.get(prefix) || 0;
+  for (let i = 0; i < n; i++) await kv.set(prefix + '_' + i, b.slice(i * CHUNK, (i + 1) * CHUNK));
+  await kv.set(prefix + '_n', String(n));
+  const stale = []; for (let i = n; i < old; i++) stale.push(prefix + '_' + i);
+  await kv.del(stale); blobN.set(prefix, n);
+}
+async function delBlob(prefix) {
+  const n = blobN.get(prefix) ?? (parseInt((await kv.get([prefix + '_n']))[prefix + '_n'] || '0', 10) || 0);
+  const keys = [prefix + '_n']; for (let i = 0; i < n; i++) keys.push(prefix + '_' + i);
+  await kv.del(keys).catch(() => {}); blobN.delete(prefix);
+}
+const imgKey = a => 'im' + String(a.id).replace(/[^A-Za-z0-9]/g, '').slice(0, 30);
 async function openVault(dekRaw) {
   const dek = await importDek(dekRaw);
+  S.dek = dek;
   let accounts = [];
-  if (S.chunks) {
-    const keys = [...Array(S.chunks).keys()].map(i => 'vault_' + i);
-    const v = await kv.get(keys);
-    const all = fromB64(keys.map(k => v[k] || '').join(''));
-    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: all.slice(0, 12) }, dek, all.slice(12));
-    accounts = (JSON.parse(dec.decode(pt)).a || []);
-  }
-  S.dek = dek; S.dekRaw = dekRaw; S.accounts = accounts;
+  try { const t = await getBlob('vault', dek); if (t) accounts = JSON.parse(t).a || []; }
+  catch (e) { S.dek = null; throw e; }
+  S.dekRaw = dekRaw; S.accounts = accounts; S.imgs.clear();
+  await Promise.all(accounts.filter(a => a.icon && a.icon.t === 'img').map(async a => { try { const d = await getBlob(imgKey(a)); if (d) S.imgs.set(a.id, d); } catch (e) {} }));
 }
 let saveTimer = 0, saving = Promise.resolve();
 function saveVault(touch = true) {
@@ -269,16 +308,14 @@ function saveVault(touch = true) {
   if (touch) S.prefs.lastChange = Date.now();
   saving = saving.then(async () => {
     if (!S.dek) return;
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, S.dek, enc.encode(JSON.stringify({ a: S.accounts }))));
-    const all = new Uint8Array(12 + ct.length); all.set(iv); all.set(ct, 12);
-    const b = toB64(all), n = Math.ceil(b.length / CHUNK);
-    for (let i = 0; i < n; i++) await kv.set('vault_' + i, b.slice(i * CHUNK, (i + 1) * CHUNK));
-    await kv.set('vault_n', String(n));
-    const stale = []; for (let i = n; i < S.chunks; i++) stale.push('vault_' + i);
-    await kv.del(stale); S.chunks = n;
+    await putBlob('vault', JSON.stringify({ a: S.accounts }));
+    S.chunks = blobN.get('vault');
     if (touch) await savePrefs();
   }).catch(e => { console.error(e); toast("Couldn't save. Check your connection.", 'err'); });
+  return saving;
+}
+function saveImage(a, dataUrl) {
+  saving = saving.then(async () => { if (dataUrl) await putBlob(imgKey(a), dataUrl); else await delBlob(imgKey(a)); }).catch(e => console.error(e));
   return saving;
 }
 const saveSoon = () => { clearTimeout(saveTimer); saveTimer = setTimeout(() => saveVault(false), 1500); };
@@ -312,6 +349,11 @@ const THEMES = {
   dark: { page: '#0E1621', card: '#17212B', text: '#F5F5F5', hint: '#7D8B99', sep: 'rgba(255,255,255,.08)', fill: 'rgba(255,255,255,.07)', fill2: 'rgba(255,255,255,.15)', accent: '#3390EC', link: '#5EADFF', soft: 'rgba(51,144,236,.16)', press: 'rgba(255,255,255,.04)', glass: 'rgba(23,33,43,.8)', glassB: 'rgba(255,255,255,.07)', shadow: '0 10px 30px rgba(0,0,0,.4)', scheme: 'dark' }
 };
 let T = THEMES.light;
+const ACCENTS = {
+  blue: ['#007AFF', '#3390EC', '#5EADFF'], cyan: ['#00A5D8', '#1FA9D6', '#5CCBF0'], green: ['#25A244', '#3BAA55', '#6BD383'],
+  purple: ['#7E5BEF', '#8C6CF0', '#B39CFF'], pink: ['#E0457B', '#E25A8A', '#FF8AB3'], orange: ['#F07A00', '#F08A1E', '#FFB060'],
+  red: ['#E5383B', '#E5484D', '#FF7A7D'], graphite: ['#5E6E82', '#7A8BA0', '#A9B7C8']
+};
 function themeTokens() {
   const m = S.prefs.theme;
   if (m === 'dark') return THEMES.dark;
@@ -326,16 +368,26 @@ function themeTokens() {
 }
 function applyTheme() {
   T = themeTokens();
+  const acc = ACCENTS[S.prefs.accent];
+  if (acc && !(S.prefs.theme === 'tg' && S.prefs.accent === 'blue')) {
+    const d = T.scheme === 'dark';
+    T = { ...T, accent: d ? acc[1] : acc[0], link: d ? acc[2] : acc[0], soft: rgba(d ? acc[1] : acc[0], d ? .16 : .1) };
+  }
+  document.documentElement.style.setProperty('--hero', T.accent);
+  document.documentElement.style.setProperty('--hero2', mix(T.accent, .35));
+  document.body.classList.remove('size-s', 'size-m', 'size-l'); document.body.classList.add('size-' + (S.prefs.size || 'm'));
+  HAPTICS = S.prefs.haptics !== false;
   const r = document.documentElement.style;
   for (const k of ['page', 'card', 'text', 'hint', 'sep', 'fill', 'fill2', 'accent', 'link', 'soft', 'press', 'glass', 'shadow']) r.setProperty('--' + k, T[k]);
   r.setProperty('--glassB', T.glassB); r.colorScheme = T.scheme;
+  r.setProperty('--menu', T.scheme === 'dark' ? 'rgba(28,38,50,.94)' : 'rgba(255,255,255,.94)');
   try { if (ver('6.1')) tg.setBackgroundColor(T.page); if (ver('7.10')) tg.setBottomBarColor(T.page); } catch (e) {}
   headerColor();
 }
 function headerColor() {
   if (!tg || !ver('6.9')) return;
   const cover = !$('#cover').classList.contains('gone');
-  const c = cover ? '#00203F' : S.page === 'add' ? '#007AFF' : T.page;
+  const c = cover ? '#00203F' : S.page === 'add' ? mix(T.accent, .35) : T.page;
   try { tg.setHeaderColor(c); } catch (e) {}
 }
 
@@ -651,10 +703,17 @@ function enterApp(fresh) {
   setTimeout(() => $('#nav').classList.remove('off'), 350);
   checkClock().then(() => { if (S.page === 'security') renderSecurity(); });
   if (fresh) setTimeout(() => toast('Vault created. Add your first account.'), 900);
+  const sp = !S.routed && tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param; S.routed = true;
+  if (sp && !fresh) setTimeout(() => {
+    if (/^(add|scan|image|key)$/.test(sp)) { if (sp !== 'add') S.addMode = sp; go('add'); }
+    else if (sp === 'security') go('security');
+    else if (sp === 'settings') go('profile');
+    else if (sp === 'backup') exportSheet();
+  }, 450);
 }
 function lock() {
   if (!S.dek) return;
-  closeSheet();
+  closeSheet(); if (S.sel) endSelect(); S.imgs.clear();
   S.dek = null; if (S.dekRaw) S.dekRaw.fill(0); S.dekRaw = null; S.accounts = []; keyCache.clear(); codeCache.clear(); S.live.clear(); S.reveal.clear();
   $('#codesBody').innerHTML = '';
   showCover(); renderUnlock(false);
@@ -676,6 +735,8 @@ function moveNav(i) {
 function go(p, silent) {
   const prev = S.page;
   if (prev === p) { const pg = $('#p-' + p); if (pg.scrollTop > 0) pg.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+  if (S.sel && p !== 'codes') endSelect();
+  closeOpenRow();
   S.page = p;
   const inEl = $('#p-' + p), outEl = prev ? $('#p-' + prev) : null;
   const dir = ORDER.indexOf(p) >= ORDER.indexOf(prev) ? 1 : -1;
@@ -771,6 +832,13 @@ function renderCodes(animate) {
   }
   const groups = [];
   const all = S.accounts.filter(matches);
+  $('#editBtn').classList.toggle('hidden', !S.accounts.length);
+  if (S.sel) {
+    const list = all.filter(a => S.cat === 'all' || (S.cat === 'fav' ? a.fav : a.cat === S.cat));
+    body.innerHTML = list.length ? `<div class="sec-h"><h2>Select</h2><span class="hint-r">Drag ${ic('grip')} to reorder</span></div><div class="card">${list.map((a, k) => rowHtml(a, animate ? k : -1)).join('')}</div>` : '';
+    $$('.row', body).forEach(el => { register('c:' + el.dataset.id, el); el.classList.toggle('picked', S.sel.has(el.dataset.id)); });
+    return;
+  }
   if (S.cat === 'all' && !S.q) {
     const favs = all.filter(a => a.fav), rest = all.filter(a => !a.fav);
     if (favs.length) groups.push(['Favorites', sorted(favs), false]);
@@ -790,15 +858,21 @@ function renderCodes(animate) {
   $$('.row', body).forEach(el => register('c:' + el.dataset.id, el));
   $$('[data-sort]', body).forEach(b => b.onclick = sortSheet);
 }
-function rowHtml(a, n) {
+function rowHtml(a, n, opts = {}) {
   return `<div class="row${n >= 0 ? ' enter' : ''}" data-id="${a.id}" style="--n:${n}">
-    ${ava(a)}
-    <div class="rm">
-      <div class="iss"><span>${esc(title(a))}</span>${a.fav ? ic('star', 'star') : ''}</div>
-      <div class="code"></div>
-      <div class="sub"><span class="acct">${esc(a.issuer ? a.name : '')}</span><span class="next"></span></div>
+    ${opts.static ? '' : `<div class="acts l"><button class="act fav" data-act="fav">${ic('star')}<span>${a.fav ? 'Unfavorite' : 'Favorite'}</span></button></div>
+    <div class="acts r"><button class="act edit" data-act="edit">${ic('edit')}<span>Edit</span></button><button class="act del" data-act="del">${ic('trash')}<span>Delete</span></button></div>`}
+    <div class="row-c">
+      <span class="sel">${ic('check')}</span>
+      ${ava(a)}
+      <div class="rm">
+        <div class="iss"><span>${esc(title(a))}</span>${a.fav ? ic('star', 'star') : ''}</div>
+        <div class="code"></div>
+        <div class="sub"><span class="acct">${esc(a.issuer ? a.name : '')}</span><span class="next"></span></div>
+      </div>
+      <div class="ring"><svg viewBox="0 0 32 32"><circle class="t" cx="16" cy="16" r="13"/><circle class="p" cx="16" cy="16" r="13" stroke-dasharray="81.68" stroke-dashoffset="0"/></svg><b></b></div>
+      <span class="handle" aria-label="Drag to reorder">${ic('grip')}</span>
     </div>
-    <div class="ring"><svg viewBox="0 0 32 32"><circle class="t" cx="16" cy="16" r="13"/><circle class="p" cx="16" cy="16" r="13" stroke-dasharray="81.68" stroke-dashoffset="0"/></svg><b></b></div>
   </div>`;
 }
 
@@ -848,7 +922,7 @@ function tick() {
         c.secs = secs; c.sec.textContent = secs;
         const w = secs <= 5;
         if (w !== c.warn) { c.warn = w; c.ring.classList.toggle('warn', w); c.code.classList.toggle('warn', w && !isHidden(a.id)); }
-        const showNext = secs <= 10 && c.nval && !isHidden(a.id);
+        const showNext = S.prefs.next !== false && secs <= 10 && c.nval && !isHidden(a.id);
         if (showNext) c.next.innerHTML = `Next <em>${fmt(c.nval, a)}</em>`;
         c.next.classList.toggle('on', !!showNext);
         if (S.prefs.hide && c.val) paint(c, a, true);
@@ -867,26 +941,99 @@ function ripple(row, x, y) {
   el.style.cssText = `width:${s}px;height:${s}px;left:${x - r.left - s / 2}px;top:${y - r.top - s / 2}px`;
   row.appendChild(el); setTimeout(() => el.remove(), 700);
 }
+let openRow = null;
+function closeOpenRow() { if (openRow) { const c = $('.row-c', openRow); if (c) c.style.transform = ''; openRow.classList.remove('open', 'full'); openRow = null; } }
 (() => {
   const body = $('#codesBody');
-  let timer = 0, holdT = 0, fired = false, sx = 0, sy = 0, row = null;
+  let timer = 0, holdT = 0, fired = false, sx = 0, sy = 0, row = null, mode = null, dx = 0, base = 0, t0 = 0;
   const clear = () => { clearTimeout(timer); clearTimeout(holdT); if (row) row.classList.remove('hold'); };
   body.addEventListener('pointerdown', e => {
+    if (e.target.closest('.act') || e.target.closest('.handle')) return;
     row = e.target.closest('.row'); if (!row) return;
-    fired = false; sx = e.clientX; sy = e.clientY;
+    fired = false; mode = null; sx = e.clientX; sy = e.clientY; dx = 0; t0 = performance.now();
+    base = row === openRow ? -150 : 0;
+    if (S.sel) return;
     holdT = setTimeout(() => row && row.classList.add('hold'), 110);
-    timer = setTimeout(() => { fired = true; const r = row; clear(); const a = byId(r.dataset.id); if (a) accountMenu(a); }, 520);
+    timer = setTimeout(() => { fired = true; const r = row; clear(); closeOpenRow(); const a = byId(r.dataset.id); if (a) accountMenu(a, r); }, 520);
   });
-  body.addEventListener('pointermove', e => { if (row && Math.hypot(e.clientX - sx, e.clientY - sy) > 8) clear(); });
-  ['pointerup', 'pointercancel', 'pointerleave'].forEach(ev => body.addEventListener(ev, clear));
+  body.addEventListener('pointermove', e => {
+    if (!row) return;
+    if (e.pointerType === 'mouse' && !e.buttons) { if (mode === 'swipe') end(); else { clear(); row = null; } return; }
+    const mx = e.clientX - sx, my = e.clientY - sy;
+    if (!mode && Math.hypot(mx, my) > 8) { clear(); mode = !S.sel && Math.abs(mx) > Math.abs(my) * 1.2 ? 'swipe' : 'scroll'; if (mode === 'swipe') { row.classList.add('drag'); if (openRow && openRow !== row) closeOpenRow(); } }
+    if (mode !== 'swipe') return;
+    e.preventDefault();
+    const w = row.offsetWidth;
+    dx = base + mx;
+    const x = dx > 0 ? Math.min(dx, 110) * (dx > 90 ? .9 : 1) : Math.max(dx, -w);
+    $('.row-c', row).style.transform = `translateX(${x}px)`;
+    row.classList.toggle('full', dx < -w * .6);
+    row.classList.toggle('pull', dx > 70);
+    if (dx < -w * .6 !== !!row._full) { row._full = dx < -w * .6; H.impact('light'); }
+    if (dx > 70 !== !!row._pull) { row._pull = dx > 70; H.impact('light'); }
+  }, { passive: false });
+  const end = () => {
+    clear();
+    if (!row) return;
+    const r = row; row = null;
+    if (mode !== 'swipe') return;
+    fired = true; r.classList.remove('drag');
+    const w = r.offsetWidth, c = $('.row-c', r), a = byId(r.dataset.id);
+    const v = (dx - base) / Math.max(1, performance.now() - t0);
+    r._full = r._pull = false;
+    if (dx < -w * .6 && a) { c.style.transform = `translateX(${-w}px)`; deleteAccount(a, () => { c.style.transform = ''; r.classList.remove('full', 'open'); }); return; }
+    if (dx > 70 && a) { c.style.transform = ''; r.classList.remove('pull'); toggleFav(a); return; }
+    if (dx < -60 || v < -.5) { c.style.transform = 'translateX(-150px)'; r.classList.add('open'); openRow = r; }
+    else { c.style.transform = ''; r.classList.remove('open', 'full'); if (openRow === r) openRow = null; }
+  };
+  document.addEventListener('pointerup', end, true); document.addEventListener('pointercancel', end, true);
   body.addEventListener('click', e => {
+    const act = e.target.closest('.act');
+    if (act) { const a = byId(act.closest('.row').dataset.id); closeOpenRow(); if (!a) return;
+      if (act.dataset.act === 'del') deleteAccount(a); else if (act.dataset.act === 'edit') editSheet(a); else toggleFav(a); return; }
     const r = e.target.closest('.row'); if (!r) return;
     if (fired) { fired = false; return; }
+    if (openRow) { closeOpenRow(); return; }
+    if (S.sel) { toggleSelect(r); return; }
     const a = byId(r.dataset.id), c = S.live.get('c:' + r.dataset.id);
-    if (a && c) { ripple(r, e.clientX, e.clientY); copyCode(a, c); }
+    if (a && c) { ripple($('.row-c', r), e.clientX, e.clientY); copyCode(a, c); }
   });
-  body.addEventListener('contextmenu', e => { const r = e.target.closest('.row'); if (!r) return; e.preventDefault(); clear(); const a = byId(r.dataset.id); if (a) accountMenu(a); });
+  body.addEventListener('contextmenu', e => { const r = e.target.closest('.row'); if (!r || S.sel) return; e.preventDefault(); clear(); if (row) { row = null; fired = true; } const a = byId(r.dataset.id); if (a) accountMenu(a, r); });
+  document.addEventListener('pointerdown', e => { if (openRow && !openRow.contains(e.target)) closeOpenRow(); }, true);
+  // drag to reorder (select mode)
+  body.addEventListener('pointerdown', e => {
+    const h = e.target.closest('.handle'); if (!h || !S.sel) return;
+    e.preventDefault();
+    const r = h.closest('.row'), card = r.parentElement, rows = $$('.row', card), idx = rows.indexOf(r), hh = r.offsetHeight, y0 = e.clientY;
+    let to = idx;
+    r.classList.add('lift'); h.setPointerCapture(e.pointerId); H.impact('medium');
+    const mv = ev => {
+      const d = ev.clientY - y0; r.style.transform = `translateY(${d}px) scale(1.02)`;
+      const n = Math.max(0, Math.min(rows.length - 1, idx + Math.round(d / hh)));
+      if (n !== to) { to = n; H.sel(); }
+      rows.forEach((o, j) => { if (o === r) return; o.style.transform = (j > idx && j <= to) ? `translateY(${-hh}px)` : (j < idx && j >= to) ? `translateY(${hh}px)` : ''; });
+    };
+    const up = () => {
+      h.removeEventListener('pointermove', mv); h.removeEventListener('pointerup', up); h.removeEventListener('pointercancel', up);
+      rows.forEach(o => { o.classList.add('nojump'); o.style.transform = ''; });
+      r.classList.remove('lift');
+      if (to !== idx) {
+        const ids = rows.map(o => o.dataset.id); ids.splice(to, 0, ids.splice(idx, 1)[0]);
+        const set = new Set(ids), slots = []; S.accounts.forEach((a, i) => { if (set.has(a.id)) slots.push(i); });
+        const moved = ids.map(id => byId(id)); slots.forEach((si, k) => S.accounts[si] = moved[k]);
+        S.prefs.sort = 'custom'; saveVault();
+        if (to > idx) rows[to].after(r); else rows[to].before(r);
+      }
+      requestAnimationFrame(() => rows.forEach(o => o.classList.remove('nojump')));
+    };
+    h.addEventListener('pointermove', mv); h.addEventListener('pointerup', up); h.addEventListener('pointercancel', up);
+  });
 })();
+function toggleFav(a) {
+  a.fav = !a.fav; saveVault(); H.impact('light');
+  toast(a.fav ? `${title(a)} added to Favorites` : `${title(a)} removed from Favorites`);
+  setTimeout(() => renderCodes(true), 120);
+}
 async function copyCode(a, c) {
   if (!c.val) return;
   if (isHidden(a.id)) { S.reveal.set(a.id, Date.now() + 15000); paint(c, a, true); }
@@ -896,6 +1043,7 @@ async function copyCode(a, c) {
   setTimeout(() => c.code.classList.remove('wave'), 900);
   toast(`${title(a)} code copied`);
   a.uses = (a.uses || 0) + 1; a.last = Date.now(); saveSoon();
+  if (S.prefs.closeCopy && inTG) { saveVault(false).then(() => setTimeout(() => { try { tg.close(); } catch (e) {} }, 450)); return; }
   if (!S.prefs.tips.long && S.accounts.length) { S.prefs.tips.long = 1; savePrefs(); setTimeout(() => toast('Tip: long-press an account for more options', 'info'), 2500); }
 }
 
@@ -922,23 +1070,156 @@ function sortSheet() {
 }
 
 /* ---------- Account menu / edit / QR / delete ---------- */
-function accountMenu(a) {
+function accountMenu(a, row) {
+  if ($('.ctx')) return;
   H.impact('medium');
-  const b = openSheet(`
-    <div class="acc-head">${ava(a)}<div><b>${esc(title(a))}</b><small>${esc(a.issuer ? a.name : CATS[a.cat].n)}</small></div></div>
-    <div class="card">
-      <button class="li" data-a="copy"><span class="tile" style="background:#007AFF">${ic('copy')}</span><div class="lt">Copy code</div></button>
-      <button class="li" data-a="fav"><span class="tile" style="background:#FFB800">${ic('star')}</span><div class="lt">${a.fav ? 'Remove from Favorites' : 'Add to Favorites'}</div></button>
-      <button class="li" data-a="edit"><span class="tile" style="background:#8E8E93">${ic('edit')}</span><div class="lt">Edit</div></button>
-      <button class="li" data-a="qr"><span class="tile" style="background:#34C759">${ic('qr')}</span><div class="lt">Transfer QR code<small>Move this account to another app</small></div></button>
-    </div>
-    <div class="card"><button class="li danger" data-a="del"><span class="tile" style="background:#FF3B30">${ic('trash')}</span><div class="lt">Delete account</div></button></div>`);
-  $('[data-a=copy]', b).onclick = () => { closeSheet(); const c = S.live.get('c:' + a.id); if (c) setTimeout(() => copyCode(a, c), 250); };
-  $('[data-a=fav]', b).onclick = () => { a.fav = !a.fav; saveVault(); H.impact('light'); closeSheet(); setTimeout(() => renderCodes(true), 200); toast(a.fav ? 'Added to Favorites' : 'Removed from Favorites'); };
-  $('[data-a=edit]', b).onclick = () => editSheet(a);
-  $('[data-a=qr]', b).onclick = () => qrSheet(a);
-  $('[data-a=del]', b).onclick = () => deleteAccount(a);
+  if (!row || !row.isConnected) row = $(`#codesBody .row[data-id="${a.id}"]`);
+  if (!row) return;
+  const r = row.getBoundingClientRect();
+  const items = [['copy', 'copy', 'Copy code'], ['fav', 'star', a.fav ? 'Remove from Favorites' : 'Add to Favorites'], ['look', 'smile', 'Change icon'],
+    ['edit', 'edit', 'Edit'], ['qr', 'qr', 'Transfer QR code'], ['select', 'checks', 'Select'], ['del', 'trash', 'Delete', 1]];
+  const ov = document.createElement('div'); ov.className = 'ctx';
+  ov.innerHTML = `<div class="ctx-bg"></div><div class="ctx-prev">${rowHtml(a, -1, { static: true })}</div>
+    <div class="ctx-menu">${items.map(([k, i, l, d]) => `<button class="ctx-it${d ? ' danger' : ''}" data-a="${k}"><span>${l}</span>${ic(i)}</button>`).join('')}</div>`;
+  document.body.appendChild(ov);
+  const prev = $('.ctx-prev', ov), menu = $('.ctx-menu', ov);
+  prev.style.cssText = `top:${r.top}px;left:${r.left}px;width:${r.width}px`;
+  register('x:' + a.id, $('.row', prev));
+  const mh = items.length * 44 + 8, mw = Math.min(260, r.width - 16);
+  const below = r.bottom + 10 + mh < innerHeight - 16;
+  let top = below ? r.bottom + 10 : Math.max(12, r.top - 10 - mh);
+  menu.style.cssText = `top:${top}px;left:${r.left + 8}px;width:${mw}px;transform-origin:${below ? '24px 0' : '24px 100%'}`;
+  row.style.visibility = 'hidden';
+  requestAnimationFrame(() => requestAnimationFrame(() => ov.classList.add('on')));
+  let gone = false;
+  const close = then => {
+    if (gone) return; gone = true;
+    ov.classList.remove('on'); ov.classList.add('off'); S.live.delete('x:' + a.id);
+    try { if (ver('6.1') && !sheet.classList.contains('on')) tg.BackButton.hide(); tg.BackButton.offClick(close); } catch (e) {}
+    setTimeout(() => { row.style.visibility = ''; ov.remove(); if (then) then(); }, 260);
+  };
+  try { if (ver('6.1')) { tg.BackButton.show(); tg.BackButton.onClick(close); } } catch (e) {}
+  $('.ctx-bg', ov).onclick = () => close();
+  menu.onclick = e => {
+    const b = e.target.closest('[data-a]'); if (!b) return;
+    H.sel();
+    const k = b.dataset.a;
+    close(() => {
+      if (k === 'copy') { const c = S.live.get('c:' + a.id); if (c) copyCode(a, c); }
+      if (k === 'fav') toggleFav(a);
+      if (k === 'look') customizeSheet(a);
+      if (k === 'edit') editSheet(a);
+      if (k === 'qr') qrSheet(a);
+      if (k === 'select') startSelect(a.id);
+      if (k === 'del') deleteAccount(a);
+    });
+  };
 }
+
+/* ---------- Custom icons: emoji, photo, colour ---------- */
+const EMOJIS = '🎮 🕹️ 👾 🎯 🏆 🎲 🧩 ⚔️ 💬 📧 ✉️ 💼 💻 🖥️ 📱 ☁️ 🔐 🔑 🛡️ 🏦 💳 💰 💎 🪙 📈 🛒 🎵 🎧 🎬 📸 🎨 ✈️ 🏠 🚗 ⚡ 🔥 ⭐ ❤️ 🍀 🌐 🧠 🤖 👑 🚀 🐸 🦆 🐱 🦊'.split(' ');
+const SWATCHES = ['#FF516A', '#FF9500', '#FFC300', '#34C759', '#28C9B7', '#2AABEE', '#007AFF', '#665FFF', '#AF52DE', '#FF2D55', '#8E8E93', '#3A3A3C'];
+const firstGlyph = str => { str = String(str || '').trim(); if (!str) return ''; try { if (Intl.Segmenter) return [...new Intl.Segmenter().segment(str)][0].segment; } catch (e) {} return Array.from(str)[0]; };
+function shrinkImage(file) {
+  return new Promise((res, rej) => {
+    const url = URL.createObjectURL(file), img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const n = 96, c = document.createElement('canvas'); c.width = c.height = n; const x = c.getContext('2d');
+      const s = Math.min(img.width, img.height); x.drawImage(img, (img.width - s) / 2, (img.height - s) / 2, s, s, 0, 0, n, n);
+      let d = c.toDataURL('image/webp', .82); if (!d.startsWith('data:image/webp')) d = c.toDataURL('image/jpeg', .85);
+      res(d);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error("Couldn't open that image.")); };
+    img.src = url;
+  });
+}
+function customizeSheet(a) {
+  const d = { icon: a.icon ? { ...a.icon } : null, color: a.color || null, img: S.imgs.get(a.id) || null };
+  let tab = d.icon && d.icon.t === 'img' ? 'photo' : d.icon ? 'emoji' : 'emoji';
+  const preview = () => d.icon && d.icon.t === 'img' && d.img ? `<div class="ava img" style="background-image:url('${d.img}')"></div>` : ava({ ...a, icon: d.icon && d.icon.t === 'emoji' ? d.icon : null, color: d.color });
+  const b = openSheet(`
+    <div class="cz-prev" id="czPrev">${preview()}</div>
+    <div class="sh-title" style="margin-bottom:12px">${esc(title(a))}</div>
+    <div class="mseg wide" id="czTabs"><button data-t="emoji">${ic('smile')}Emoji</button><button data-t="photo">${ic('image')}Photo</button><button data-t="color">${ic('palette')}Color</button></div>
+    <div id="czPane"></div>
+    <div><button class="btn primary" id="czSave"><span>Save</span></button><button class="btn tinted" id="czReset"><span>Reset to default</span></button></div>`);
+  const paint_ = () => { const pv = $('#czPrev'); pv.innerHTML = preview(); pv.firstChild.classList.add('pop'); };
+  const pane = () => {
+    $$('#czTabs button').forEach(x => x.classList.toggle('on', x.dataset.t === tab));
+    const P_ = $('#czPane'); P_.classList.remove('fade-in'); void P_.offsetWidth; P_.classList.add('fade-in');
+    if (tab === 'emoji') {
+      P_.innerHTML = `<div class="emo-grid">${EMOJIS.map(e => `<button class="${d.icon && d.icon.t === 'emoji' && d.icon.v === e ? 'on' : ''}" data-e="${e}">${e}</button>`).join('')}</div>
+        <div class="fgroup"><label><span class="fl">Or type any emoji</span><input id="czEmo" maxlength="16" placeholder="😎" autocomplete="off"></label></div>`;
+      $$('[data-e]', P_).forEach(x => x.onclick = () => { d.icon = { t: 'emoji', v: x.dataset.e }; $$('[data-e]', P_).forEach(y => y.classList.toggle('on', y === x)); H.sel(); paint_(); });
+      $('#czEmo').oninput = e => { const g = firstGlyph(e.target.value); if (g && /\p{Extended_Pictographic}|\p{Emoji_Presentation}/u.test(g)) { d.icon = { t: 'emoji', v: g }; $$('[data-e]', P_).forEach(y => y.classList.remove('on')); paint_(); } };
+    } else if (tab === 'photo') {
+      P_.innerHTML = `<button class="drop" id="czDrop"><span class="dic">${ic('image')}</span><b>Choose a photo</b><span>Square photos look best. It's shrunk and encrypted with your vault.</span></button><input type="file" id="czFile" accept="image/*" class="hidden">
+        ${d.img ? `<button class="adv" id="czNoImg" style="margin-top:8px;color:var(--danger)">${ic('trash')} Remove photo</button>` : ''}`;
+      $('#czDrop').onclick = () => { S.picking = Date.now(); $('#czFile').click(); };
+      $('#czFile').onchange = async e => { const f = e.target.files[0]; if (!f) return; try { d.img = await shrinkImage(f); d.icon = { t: 'img' }; paint_(); pane(); H.note('success'); } catch (err) { toast(err.message, 'err'); } };
+      const rm = $('#czNoImg'); if (rm) rm.onclick = () => { d.img = null; if (d.icon && d.icon.t === 'img') d.icon = null; paint_(); pane(); };
+    } else {
+      P_.innerHTML = `<div class="swatches big">${SWATCHES.map(c => `<button class="swc ${d.color === c ? 'on' : ''}" data-c="${c}" style="--c:${c}"></button>`).join('')}</div>
+        <button class="adv" id="czAuto">${ic('sparkles')} Automatic color</button>`;
+      $$('[data-c]', P_).forEach(x => x.onclick = () => { d.color = x.dataset.c; $$('[data-c]', P_).forEach(y => y.classList.toggle('on', y === x)); H.sel(); paint_(); });
+      $('#czAuto').onclick = () => { d.color = null; $$('[data-c]', P_).forEach(y => y.classList.remove('on')); paint_(); };
+    }
+  };
+  $('#czTabs').onclick = e => { const x = e.target.closest('button'); if (!x || x.dataset.t === tab) return; tab = x.dataset.t; H.sel(); pane(); };
+  pane();
+  const done = () => { closeSheet(); setTimeout(() => renderCodes(false), 200); H.note('success'); toast('Icon updated'); };
+  $('#czSave', b).onclick = () => {
+    const hadImg = a.icon && a.icon.t === 'img';
+    a.icon = d.icon && (d.icon.t !== 'img' || d.img) ? d.icon : null; a.color = d.color;
+    if (a.icon && a.icon.t === 'img') { S.imgs.set(a.id, d.img); saveImage(a, d.img); }
+    else if (hadImg) { S.imgs.delete(a.id); saveImage(a, null); }
+    saveVault(); done();
+  };
+  $('#czReset', b).onclick = () => { if (a.icon && a.icon.t === 'img') { S.imgs.delete(a.id); saveImage(a, null); } a.icon = null; a.color = null; saveVault(); done(); };
+}
+
+/* ---------- Select mode: bulk favorite / move / delete, reorder ---------- */
+function startSelect(firstId) {
+  S.sel = new Set(firstId ? [firstId] : []); closeOpenRow();
+  document.body.classList.add('selecting'); $('#editBtn').textContent = 'Done';
+  renderCodes(true); updateBulk();
+  $('#nav').classList.add('off'); $('#bulk').classList.add('on'); H.impact('light');
+}
+function endSelect() {
+  if (!S.sel) return;
+  S.sel = null; document.body.classList.remove('selecting'); $('#editBtn').textContent = 'Edit';
+  $('#bulk').classList.remove('on'); $('#nav').classList.remove('off'); renderCodes(false);
+}
+function toggleSelect(r) {
+  const id = r.dataset.id; S.sel.has(id) ? S.sel.delete(id) : S.sel.add(id);
+  r.classList.toggle('picked', S.sel.has(id)); H.sel(); updateBulk();
+}
+function updateBulk() {
+  const n = S.sel ? S.sel.size : 0;
+  $('#bulkN').textContent = n ? `${n} selected` : 'Tap to select';
+  $$('#bulk [data-b]').forEach(b => b.disabled = !n);
+  const allFav = n && [...S.sel].every(id => (byId(id) || {}).fav);
+  $('#bulk [data-b=fav] span').textContent = allFav ? 'Unfavorite' : 'Favorite';
+}
+$('#editBtn').onclick = () => S.sel ? endSelect() : startSelect();
+$('#bulk').addEventListener('click', async e => {
+  const b = e.target.closest('[data-b]'); if (!b || !S.sel || !S.sel.size) return;
+  const ids = [...S.sel], list = ids.map(byId).filter(Boolean);
+  if (b.dataset.b === 'fav') { const v = !list.every(a => a.fav); list.forEach(a => a.fav = v); saveVault(); H.note('success'); toast(v ? `${list.length} added to Favorites` : `${list.length} removed from Favorites`); renderCodes(false); updateBulk(); }
+  if (b.dataset.b === 'move') pickList('Move to category', Object.entries(CATS).map(([k, c]) => [k, c.n]), null, v => { list.forEach(a => a.cat = v); saveVault(); toast(`Moved to ${CATS[v].n}`); renderCodes(false); updateBulk(); });
+  if (b.dataset.b === 'del') {
+    const ok = await confirmDanger({ title: `Delete ${list.length} account${list.length > 1 ? 's' : ''}?`, text: "Make sure you've turned off 2FA on those sites or moved them elsewhere, or you could be locked out.", ok: 'Delete', sticker: 'broom' });
+    if (!ok) return;
+    const set = new Set(ids);
+    list.forEach(a => { if (a.icon && a.icon.t === 'img') { S.imgs.delete(a.id); saveImage(a, null); } });
+    $$('#codesBody .row').filter(r => set.has(r.dataset.id)).forEach((r, k) => { r.style.height = r.offsetHeight + 'px'; setTimeout(() => { r.classList.add('gone'); r.style.height = '0px'; }, k * 40); });
+    S.accounts = S.accounts.filter(a => !set.has(a.id)); S.sel = new Set();
+    saveVault(); H.note('warning'); toast(`${list.length} deleted`);
+    setTimeout(() => { if (!S.accounts.length) endSelect(); else { renderCodes(false); updateBulk(); } }, 520);
+  }
+});
+
 function editSheet(a) {
   let cat = a.cat;
   const b = openSheet(`
@@ -947,11 +1228,14 @@ function editSheet(a) {
       <label><span class="fl">Service</span><input id="eIss" value="${esc(a.issuer)}" placeholder="e.g. Discord" autocomplete="off"></label>
       <label><span class="fl">Account</span><input id="eName" value="${esc(a.name)}" placeholder="Email or username" autocomplete="off"></label>
     </div>
+    <button class="adv" id="eLook">${ic('smile')} Change icon</button>
     <div class="grp-h" style="padding:4px 6px 8px">Category</div>
     <div class="catpick">${Object.entries(CATS).map(([id, c]) => `<button class="chip ${id === cat ? 'on' : ''}" data-c="${id}"><span class="ci" style="background:${c.c}">${ic(c.i)}</span>${c.n}</button>`).join('')}</div>
     <button class="btn primary" id="eSave"><span>Save</span></button>`);
   $$('[data-c]', b).forEach(x => x.onclick = () => { cat = x.dataset.c; $$('[data-c]', b).forEach(y => y.classList.toggle('on', y === x)); H.sel(); });
-  $('#eIss', b).oninput = () => { const t = { ...a, issuer: $('#eIss').value }; const v = $('#eHead .ava'); v.style.background = avaBg(t); v.textContent = initial(t); };
+  $('#eIss', b).oninput = () => { const t = { ...a, issuer: $('#eIss').value }; const v = $('#eHead .ava'); if (!a.icon && !a.color) { v.style.background = avaBg(t); v.textContent = initial(t); } };
+  $('#eHead .ava', b).onclick = () => customizeSheet(a);
+  $('#eLook', b).onclick = () => customizeSheet(a);
   $('#eSave', b).onclick = () => {
     a.issuer = $('#eIss').value.trim().slice(0, 64); a.name = $('#eName').value.trim().slice(0, 96); a.cat = cat;
     saveVault(); closeSheet(); setTimeout(() => renderCodes(false), 200); H.note('success'); toast('Saved');
@@ -978,18 +1262,19 @@ function qrSheet(a) {
   $('#qrb', b).onclick = () => { $('#qrb').classList.remove('veil'); H.impact('light'); };
   $('#qCopy', b).onclick = async () => { await clip(a.secret); H.note('success'); toast('Setup key copied'); };
 }
-async function deleteAccount(a) {
+async function deleteAccount(a, onCancel) {
   const ok = await confirmDanger({ title: `Delete ${title(a)}?`, text: "Make sure you've turned off 2FA on that site or moved it elsewhere, or you could be locked out.", ok: 'Delete', sticker: 'broom' });
-  if (!ok) return;
-  closeSheet();
+  if (!ok) { if (onCancel) onCancel(); return; }
+  closeSheet(); closeOpenRow();
+  if (a.icon && a.icon.t === 'img') { S.imgs.delete(a.id); saveImage(a, null); }
   S.accounts = S.accounts.filter(x => x.id !== a.id);
-  saveVault(); H.note('warning'); toast('Account deleted');
+  saveVault(); H.note('warning'); toast(`${title(a)} deleted`);
   setTimeout(() => {
     const row = $(`#codesBody .row[data-id="${a.id}"]`);
     if (!row) return renderCodes(false);
     row.style.height = row.offsetHeight + 'px'; void row.offsetWidth; row.classList.add('gone'); row.style.height = '0px';
     setTimeout(() => renderCodes(false), 480);
-  }, 260);
+  }, 200);
 }
 
 /* ======================================================================
@@ -1179,6 +1464,7 @@ async function addAccounts(list) {
   const fresh = list.filter(a => !exists(a));
   if (!fresh.length) { toast(list.length > 1 ? 'Those accounts are already here' : 'That account is already here', 'info'); H.note('warning'); return; }
   for (const a of fresh) await otpAt(a, stepOf(a));
+  for (const a of fresh) { if (a._img) { S.imgs.set(a.id, a._img); saveImage(a, a._img); } delete a._img; }
   S.accounts.push(...fresh);
   await saveVault();
   renderCodes(false);
@@ -1269,43 +1555,118 @@ function renderSecurity() {
 /* ======================================================================
    Profile / settings
    ====================================================================== */
+const swRow = (id, color, icon, label, on, sub = '') => `<div class="li" id="${id}"><span class="tile" style="background:${color}">${ic(icon)}</span><div class="lt">${label}${sub ? `<small>${sub}</small>` : ''}</div><span class="sw ${on ? 'on' : ''}"></span></div>`;
+const goRow = (id, color, icon, label, val = '', sub = '') => `<button class="li" id="${id}"><span class="tile" style="background:${color}">${ic(icon)}</span><div class="lt">${label}${sub ? `<small>${sub}</small>` : ''}</div>${val ? `<span class="val">${val}</span>` : ''}${ic('chev', 'chev')}</button>`;
+let homeStatus = 'unsupported';
 function renderProfile() {
   const { u, name, html } = renderUser(), p = S.prefs;
-  const bioRow = BM && bio.available ? `<div class="li" id="pBio"><span class="tile" style="background:#FF2D55">${ic(bio.type === 'face' ? 'face' : 'finger')}</span><div class="lt">${cap(bioName())} unlock</div><span class="sw ${p.bio && bio.saved ? 'on' : ''}"></span></div>` : '';
+  const fsOK = inTG && ver('8.0') && MOBILE, homeOK = inTG && ver('8.0') && homeStatus !== 'unsupported';
   $('#profBody').innerHTML = `
     <div class="prof">${html}<div class="prof-name">${esc(name)}</div>${u && u.username ? `<div class="prof-user">@${esc(u.username)}</div>` : ''}</div>
-    <div class="card vault-card up"><span class="tile" style="background:#007AFF">${ic('shield')}</span><div><small>Your vault</small><b>${S.accounts.length} account${S.accounts.length === 1 ? '' : 's'} · AES-256 encrypted</b></div></div>
+    <div class="card vault-card up"><span class="tile" style="background:var(--accent)">${ic('shield')}</span><div><small>Your vault</small><b>${S.accounts.length} account${S.accounts.length === 1 ? '' : 's'} · AES-256 encrypted</b></div></div>
+
+    <div class="grp-h">Codes</div>
+    <div class="card">
+      ${swRow('pNext', '#34C759', 'eye', 'Show next code', p.next !== false, 'Preview the upcoming code in the last 10 seconds')}
+      ${swRow('pGroup', '#5856D6', 'hash', 'Group digits', p.group !== false, 'Show 123 456 instead of 123456')}
+      <div class="li static"><span class="tile" style="background:#FF9500">${ic('size')}</span><div class="lt">Code size</div>
+        <div class="mseg" id="pSize"><button data-v="s">S</button><button data-v="m">M</button><button data-v="l">L</button></div></div>
+      ${inTG ? swRow('pClose', '#32ADE6', 'out', 'Close after copying', !!p.closeCopy, 'Jump straight back to where you were') : ''}
+      ${inTG ? swRow('pHap', '#FF2D55', 'vibrate', 'Haptic feedback', p.haptics !== false) : ''}
+    </div>
+
     <div class="grp-h">Security</div>
     <div class="card">
-      ${bioRow}
-      <button class="li" id="pLock"><span class="tile" style="background:#FF9500">${ic('timer')}</span><div class="lt">Auto-lock</div><span class="val">${alLabel(p.autolock).replace('After ', '')}</span>${ic('chev', 'chev')}</button>
-      <div class="li" id="pHide"><span class="tile" style="background:#8E8E93">${ic('eyeoff')}</span><div class="lt">Hide codes<small>Show a code only when you tap it</small></div><span class="sw ${p.hide ? 'on' : ''}"></span></div>
-      <button class="li" id="pPass"><span class="tile" style="background:#5856D6">${ic('key')}</span><div class="lt">Change passphrase</div>${ic('chev', 'chev')}</button>
+      ${BM && bio.available ? swRow('pBio', '#FF2D55', bio.type === 'face' ? 'face' : 'finger', `${cap(bioName())} unlock`, p.bio && bio.saved) : ''}
+      ${goRow('pLock', '#FF9500', 'timer', 'Auto-lock', alLabel(p.autolock).replace('After ', ''))}
+      ${swRow('pHide', '#8E8E93', 'eyeoff', 'Hide codes', !!p.hide, 'Show a code only when you tap it')}
+      ${goRow('pPass', '#5856D6', 'key', 'Change passphrase')}
     </div>
+
+    <div class="grp-h">Appearance</div>
+    <div class="card">
+      <div class="li static"><span class="tile" style="background:#AF52DE">${ic('palette')}</span><div class="lt">Theme</div>
+        <div class="mseg" id="pTheme"><button data-v="light">Light</button><button data-v="dark">Dark</button>${inTG ? '<button data-v="tg">Auto</button>' : ''}</div></div>
+      <div class="li static col"><div class="li-top"><span class="tile" style="background:var(--accent)">${ic('sparkles')}</span><div class="lt">Accent color</div></div>
+        <div class="swatches" id="pAccent">${Object.entries(ACCENTS).map(([k, c]) => `<button class="swc ${p.accent === k ? 'on' : ''}" data-v="${k}" style="--c:${c[0]}" aria-label="${k}"></button>`).join('')}</div></div>
+    </div>
+
+    ${inTG ? `<div class="grp-h">Telegram</div>
+    <div class="card">
+      ${fsOK ? swRow('pFs', '#007AFF', 'expand', 'Full screen', !!(tg.isFullscreen || p.fs)) : ''}
+      ${homeOK ? goRow('pHome', '#34C759', 'home', homeStatus === 'added' ? 'On your home screen' : 'Add to Home Screen') : ''}
+      ${BOT ? goRow('pInvite', '#FF9500', 'invite', 'Invite friends', '', 'Share the bot in a chat') : ''}
+      ${BOT ? goRow('pStars', '#FFB800', 'star', 'Support with Stars', '', 'Tip the app with Telegram Stars') : ''}
+    </div>` : ''}
+
     <div class="grp-h">Backup</div>
     <div class="card">
-      <button class="li" id="pExp"><span class="tile" style="background:#34C759">${ic('up')}</span><div class="lt">Export backup<small>${p.lastBackup ? 'Last: ' + new Date(p.lastBackup).toLocaleDateString() : 'Never backed up'}</small></div>${ic('chev', 'chev')}</button>
-      <button class="li" id="pImp"><span class="tile" style="background:#32ADE6">${ic('import')}</span><div class="lt">Import backup</div>${ic('chev', 'chev')}</button>
-      <button class="li" id="pGA"><span class="tile" style="background:#007AFF">${ic('swap')}</span><div class="lt">Import from Google Authenticator</div>${ic('chev', 'chev')}</button>
+      ${goRow('pExp', '#34C759', 'up', 'Export backup', '', p.lastBackup ? 'Last: ' + new Date(p.lastBackup).toLocaleDateString() : 'Never backed up')}
+      ${goRow('pImp', '#32ADE6', 'import', 'Import backup')}
+      ${goRow('pGA', '#007AFF', 'swap', 'Import from Google Authenticator')}
     </div>
-    <div class="grp-h">Appearance</div>
-    <div class="card"><div class="li static"><span class="tile" style="background:#AF52DE">${ic('palette')}</span><div class="lt">Theme</div>
-      <div class="mseg" id="pTheme"><button data-v="light">Light</button><button data-v="dark">Dark</button>${inTG ? '<button data-v="tg">Auto</button>' : ''}</div></div></div>
+
     <div class="card" style="margin-top:24px">
-      <button class="li accent" id="pLockNow"><span class="tile" style="background:#007AFF">${ic('lock')}</span><div class="lt">Lock now</div></button>
+      <button class="li accent" id="pLockNow"><span class="tile" style="background:var(--accent)">${ic('lock')}</span><div class="lt">Lock now</div></button>
       <button class="li danger" id="pReset"><span class="tile" style="background:#FF3B30">${ic('reset')}</span><div class="lt">Reset vault</div></button>
     </div>
-    <p class="note" style="text-align:center;padding-top:18px">Codes are generated on this device. Your keys are encrypted with your passphrase before syncing.</p>`;
+    <p class="note" style="text-align:center;padding-top:18px">Authenticator ${VERSION} · Codes are generated on this device and your keys are encrypted with your passphrase before syncing.</p>`;
+  const flip = (id, key, after) => { const el = $('#' + id); if (!el) return; el.onclick = () => { p[key] = !(p[key] !== false && p[key] !== undefined ? p[key] : false); $('.sw', el).classList.toggle('on', !!p[key]); H.sel(); savePrefs(); if (after) after(p[key]); }; };
+  const flipDef = (id, key, after) => { const el = $('#' + id); if (!el) return; el.onclick = () => { p[key] = p[key] === false; $('.sw', el).classList.toggle('on', p[key]); H.sel(); savePrefs(); if (after) after(p[key]); }; };
+  flipDef('pNext', 'next', () => S.live.forEach(c => c.secs = -1));
+  flipDef('pGroup', 'group', () => S.live.forEach(c => { c.shown = ''; c.secs = -1; const a = byId(c.id); if (a && c.val) paint(c, a, false); }));
+  flip('pClose', 'closeCopy', v => v && toast('After copying, the app closes so you can paste right away.', 'info'));
+  flipDef('pHap', 'haptics', v => { HAPTICS = v; if (v) H.impact('medium'); });
+  $$('#pSize button').forEach(b => { b.classList.toggle('on', b.dataset.v === (p.size || 'm')); b.onclick = () => { p.size = b.dataset.v; savePrefs(); applyTheme(); $$('#pSize button').forEach(x => x.classList.toggle('on', x === b)); H.sel(); }; });
   $$('#pTheme button').forEach(b => { b.classList.toggle('on', b.dataset.v === p.theme); b.onclick = e => setTheme(b.dataset.v, e); });
-  if (bioRow) $('#pBio').onclick = toggleBio;
+  $$('#pAccent .swc').forEach(b => b.onclick = e => setAccent(b.dataset.v, e));
+  if ($('#pBio')) $('#pBio').onclick = toggleBio;
   $('#pLock').onclick = autolockSheet;
   $('#pHide').onclick = () => setHide(!p.hide);
   $('#pPass').onclick = changePassSheet;
+  if ($('#pFs')) $('#pFs').onclick = () => setFullscreen(!tg.isFullscreen);
+  if ($('#pHome')) $('#pHome').onclick = () => { try { tg.addToHomeScreen(); } catch (e) {} };
+  if ($('#pInvite')) $('#pInvite').onclick = inviteFriends;
+  if ($('#pStars')) $('#pStars').onclick = () => openBot('donate');
   $('#pExp').onclick = exportSheet;
   $('#pImp').onclick = importSheet;
   $('#pGA').onclick = () => { S.addMode = MOBILE ? 'scan' : 'image'; go('add'); };
   $('#pLockNow').onclick = lock;
   $('#pReset').onclick = () => resetVault();
+}
+function setAccent(k, ev) {
+  if (k === S.prefs.accent) return;
+  const run = () => { S.prefs.accent = k; applyTheme(); $$('#pAccent .swc').forEach(x => x.classList.toggle('on', x.dataset.v === k)); };
+  H.sel();
+  if (document.startViewTransition && ev && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    const x = ev.clientX, y = ev.clientY, r = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+    document.startViewTransition(run).ready.then(() => document.documentElement.animate({ clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${r}px at ${x}px ${y}px)`] },
+      { duration: 600, easing: 'cubic-bezier(.4,0,.2,1)', pseudoElement: '::view-transition-new(root)' })).catch(() => {});
+  } else run();
+  S.prefs.accent = k; savePrefs();
+}
+function setFullscreen(on) {
+  try { on ? tg.requestFullscreen() : tg.exitFullscreen(); } catch (e) {}
+  S.prefs.fs = on; savePrefs(); H.sel();
+}
+function applyInsets() {
+  if (!tg) return;
+  const st = tg.safeAreaInset || {}, ct = tg.contentSafeAreaInset || {}, r = document.documentElement.style;
+  const top = tg.isFullscreen ? (st.top || 0) + (ct.top || 0) : 0, bot = (st.bottom || 0) + (ct.bottom || 0);
+  r.setProperty('--sat', top + 'px');
+  if (bot) r.setProperty('--sab', bot + 'px'); else r.removeProperty('--sab');
+  const el = $('#pFs .sw'); if (el) el.classList.toggle('on', !!tg.isFullscreen);
+}
+function openBot(start) {
+  if (!BOT) return;
+  const url = `https://t.me/${BOT}${start ? '?start=' + encodeURIComponent(start) : ''}`;
+  try { inTG ? tg.openTelegramLink(url) : window.open(url, '_blank'); } catch (e) { window.open(url, '_blank'); }
+}
+function inviteFriends() {
+  if (!BOT) return;
+  const link = `https://t.me/${BOT}`, text = 'My 2FA codes now live right inside Telegram. Try Authenticator:';
+  const url = `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(text)}`;
+  try { inTG ? tg.openTelegramLink(url) : window.open(url, '_blank'); } catch (e) { window.open(url, '_blank'); }
 }
 function setTheme(v, ev) {
   if (v === S.prefs.theme) return;
@@ -1362,7 +1723,8 @@ function changePassSheet() {
 async function makeBackup(pass) {
   const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
   const key = await kekFrom(pass, salt);
-  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(JSON.stringify({ v: 1, at: Date.now(), a: S.accounts }))));
+  const list = S.accounts.map(a => S.imgs.get(a.id) ? { ...a, img: S.imgs.get(a.id) } : a);
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(JSON.stringify({ v: 1, at: Date.now(), a: list }))));
   return 'A2F1.' + toB64(enc.encode(JSON.stringify({ s: toB64(salt), i: ITER, iv: toB64(iv), c: toB64(ct) })));
 }
 async function readBackup(text, pass) {
@@ -1415,7 +1777,8 @@ function importSheet() {
   $('#imGo', b).onclick = async () => {
     const btn = $('#imGo'); busy(btn, true);
     try {
-      const list = (await readBackup($('#imT').value, $('#imP').value)).map(a => ({ ...mk(a), fav: !!a.fav, cat: CATS[a.cat] ? a.cat : detectCat(a), uses: a.uses || 0, last: a.last || 0 }));
+      const list = (await readBackup($('#imT').value, $('#imP').value)).map(a => ({ ...mk(a), fav: !!a.fav, cat: CATS[a.cat] ? a.cat : detectCat(a), uses: a.uses || 0, last: a.last || 0,
+        icon: a.icon && (a.icon.t !== 'img' || a.img) ? a.icon : null, color: a.color || null, _img: a.img || null }));
       await addAccounts(list);
     } catch (e) { busy(btn, false); shake(btn, e.message || "That backup couldn't be read.", $('#imErr')); }
   };
@@ -1423,8 +1786,9 @@ function importSheet() {
 async function resetVault() {
   const ok = await confirmDanger({ title: 'Reset vault?', text: 'This deletes every account in your vault. Unless you have a backup, you will lose access to those codes. This can’t be undone.', ok: 'Delete everything', sticker: 'fire' });
   if (!ok) return;
-  const keys = ['vmeta', 'vault_n']; for (let i = 0; i < Math.max(S.chunks, 1) + 2; i++) keys.push('vault_' + i);
-  await kv.del(keys).catch(() => {});
+  const keys = new Set(['vmeta', 'vault_n']); for (let i = 0; i < Math.max(S.chunks, 1) + 2; i++) keys.add('vault_' + i);
+  (await kv.keys()).forEach(k => { if (k !== 'prefs') keys.add(k); });
+  await kv.del([...keys]).catch(() => {}); blobN.clear(); S.imgs.clear();
   if (BM && bio.saved) await bioDisable();
   Object.assign(S.prefs, { bio: false, lastBackup: 0, lastChange: 0, strength: 0, tips: {} }); await savePrefs();
   S.meta = null; S.chunks = 0;
@@ -1445,6 +1809,14 @@ function back() {
 document.addEventListener('visibilitychange', () => document.hidden ? away() : back());
 if (tg && ver('8.0')) { try { tg.onEvent('deactivated', away); tg.onEvent('activated', back); } catch (e) {} }
 if (tg) { try { tg.onEvent('themeChanged', () => { if (S.prefs.theme === 'tg') applyTheme(); }); } catch (e) {} }
+if (tg && ver('8.0')) {
+  try {
+    ['safeAreaChanged', 'contentSafeAreaChanged', 'fullscreenChanged'].forEach(ev => tg.onEvent(ev, applyInsets));
+    tg.onEvent('fullscreenFailed', () => toast("Full screen isn't available here.", 'info'));
+    tg.onEvent('homeScreenAdded', () => { homeStatus = 'added'; toast('Added to your home screen'); if (S.page === 'profile') renderProfile(); });
+    tg.checkHomeScreenStatus(st => { homeStatus = st || 'unknown'; });
+  } catch (e) {}
+}
 if (tg && ver('7.0')) { try { tg.SettingsButton.show(); tg.SettingsButton.onClick(() => { if (S.dek) { closeSheet(); go('profile'); } }); } catch (e) {} }
 
 /* ======================================================================
@@ -1455,12 +1827,13 @@ $$('[data-ic]').forEach(el => { el.outerHTML = ic(el.dataset.ic, el.className); 
   applyTheme();
   ambient.start();
   try { await loadMeta(); } catch (e) { console.error(e); }
-  applyTheme();
+  applyTheme(); applyInsets();
+  if (S.prefs.fs && inTG && MOBILE && ver('8.0') && !tg.isFullscreen) { try { tg.requestFullscreen(); } catch (e) {} }
   await bioInit();
   if (!S.prefs.onboarded && !S.meta) renderOnboarding();
   else if (!S.meta) renderSetup();
   else renderUnlock(true);
 })();
 
-if (/[?&]debug\b/.test(location.search)) window.__a2f = { S, parseOtpauth, otpAt, mk, qrSvg, fx };
+if (/[?&]debug\b/.test(location.search)) window.__a2f = { S, parseOtpauth, otpAt, mk, qrSvg, fx, renderCodes, saveVault, go, applyTheme, renderSecurity, accountMenu, addAccounts, addedSheet };
 })();

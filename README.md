@@ -6,12 +6,14 @@ A Google/Microsoft Authenticator replacement that lives inside Telegram, in Tele
 
 ```
 index.html        the mini app
+config.js         your bot's username (for Invite friends and Stars tips)
 css/app.css       styles
 js/app.js         app logic (codes, vault, UI)
 lib/              jsQR (QR reading) and qrcode-generator (QR drawing), both MIT
 js/icons.js       Lucide icons (ISC licence, see lib/LUCIDE-LICENSE.txt)
 stickers/         animated Utya stickers
-bot/              the bot that opens the app
+bot/              the bot: opens the app, Stars tips (/donate), /paysupport
+brand/            logos, BotFather images and promo posts (see brand/README.md)
 ```
 
 ## Put it online (5 minutes)
@@ -30,6 +32,11 @@ bot/              the bot that opens the app
    ```
    On Windows use `set BOT_TOKEN=...` instead of `export`.
 4. Optional: in @BotFather run `/newapp` to get a direct `t.me/yourbot/app` link, and `/setmenubutton` if you want the menu button without running the bot.
+5. Edit `config.js` if your bot isn't `@auth1337bot`.
+
+### Deep links
+Once the bot has a Main Mini App (@BotFather › your bot › Bot Settings › Configure Mini App), these open the app on a specific screen:
+`t.me/yourbot?startapp=add` · `?startapp=scan` · `?startapp=key` · `?startapp=security` · `?startapp=settings` · `?startapp=backup`
 
 The app itself needs no server: once hosted, it works even when the bot is offline, because the menu button opens it directly.
 
@@ -44,7 +51,12 @@ The app itself needs no server: once hosted, it works even when the bot is offli
 - **Security tab**: score, checklist with one-tap fixes, automatic clock correction.
 - **Biometric unlock** (Face ID / fingerprint) through Telegram's BiometricManager.
 - **Encrypted backups**: export/import a text backup, transfer QR per account.
-- **Themes**: Light (Telegram day), Dark (Telegram night blue), or follow Telegram.
+- **Themes**: Light (Telegram day), Dark (Telegram night blue), or follow Telegram, plus 8 accent colors.
+- **Telegram-style gestures**: swipe left to edit or delete (full swipe deletes), swipe right to favorite, long-press for a blurred preview with a context menu.
+- **Edit mode**: select several accounts to favorite, move or delete at once, and drag to reorder.
+- **Custom icons**: any emoji, your own photo (shrunk and encrypted with the vault), or a color per account.
+- **Code settings**: show/hide next code, digit grouping, code size S/M/L, haptics, and "close after copying" to jump straight back to the site.
+- **Telegram integrations**: full screen, Add to Home Screen, invite friends, tip with Telegram Stars, deep links.
 
 ## Security model
 

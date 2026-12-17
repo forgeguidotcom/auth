@@ -9,6 +9,7 @@
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <script src="lib/jsQR.js" defer></script>
 <script src="lib/qrcode.js" defer></script>
+<script src="config.js"></script>
 <script src="js/icons.js" defer></script>
 <script src="js/app.js" defer></script>
 </head>
@@ -21,7 +22,7 @@
     <div class="wrap">
       <div class="titlebar">
         <h1>Authenticator</h1>
-        <button class="pill" id="addTop"><i data-ic="plus"></i>Add</button>
+        <div class="tb-r"><button class="tb-btn hidden" id="editBtn">Edit</button><button class="pill" id="addTop"><i data-ic="plus"></i>Add</button></div>
       </div>
       <label class="search" id="searchBox">
         <i data-ic="search"></i>
@@ -79,6 +80,14 @@
   </div>
   <button class="nav-ava" id="navAva" aria-label="Profile and settings"></button>
 </nav>
+
+<!-- Bulk actions (select mode) -->
+<div class="bulk" id="bulk">
+  <span id="bulkN">Tap to select</span>
+  <button data-b="fav" disabled><i data-ic="star"></i><span>Favorite</span></button>
+  <button data-b="move" disabled><i data-ic="folder"></i><span>Move</span></button>
+  <button data-b="del" class="danger" disabled><i data-ic="trash"></i><span>Delete</span></button>
+</div>
 
 <!-- Onboarding / lock -->
 <section class="cover" id="cover">
