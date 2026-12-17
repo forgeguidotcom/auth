@@ -11,7 +11,7 @@ const ver = v => !!(tg && tg.isVersionAtLeast && tg.isVersionAtLeast(v));
 const MOBILE = inTG && /^(android|android_x|ios)$/.test(tg.platform || '');
 const CFG = window.APP_CONFIG || {};
 const BOT = String(CFG.bot || '').replace(/^@/, '');
-const VERSION = '4.0';
+const VERSION = '4.1';
 let HAPTICS = true;
 const H = {
   impact(s = 'light') { if (HAPTICS) try { tg.HapticFeedback.impactOccurred(s); } catch (e) {} },
