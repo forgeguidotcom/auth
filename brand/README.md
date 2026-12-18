@@ -12,6 +12,18 @@ Telegram crops profile photos to a circle, so every logo keeps its mark inside t
 | `logo-shield` | Shield with a keyhole: classic security |
 | `logo-digits` | A code card with a progress bar: the app's own UI |
 
+### Duck logos (`logos/duck/`)
+Bot profile pictures (1024×1024) built from your Utya stickers on the app's night background.
+`duck-2fa-sign` stays readable even at chat-list size. `preview.png` shows all five as Telegram avatars.
+
+| File | Idea |
+|---|---|
+| `duck-2fa-sign` | Duck in a suit holding a "2FA" sign |
+| `duck-cool-ring` | Sunglasses duck inside the countdown ring, with a lock badge |
+| `duck-safe` | Duck next to a safe, PIN boxes filled in |
+| `duck-spy` | Secret-agent duck with a key badge |
+| `duck-monocle` | Duck with a monocle and a shield badge |
+
 ## Where each image goes in @BotFather
 - **Bot profile photo**: `/mybots › your bot › Edit Bot › Edit Botpic` → any `logos/*.png`
 - **"What can this bot do?" picture**: `Edit Bot › Edit Description Picture` → `botfather/bot-description.png` (640×360)
