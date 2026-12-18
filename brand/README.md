@@ -13,19 +13,21 @@ Telegram crops profile photos to a circle, so every logo keeps its mark inside t
 | `logo-digits` | A code card with a progress bar: the app's own UI |
 
 ### Duck logos (`logos/duck/`)
-Bot profile pictures (1024×1024) built from your Utya stickers on the app's night background.
-`duck-2fa-sign` stays readable even at chat-list size. `preview.png` shows all five as Telegram avatars.
+Bot profile pictures. Each is an emblem where the duck is part of the drawing, not a sticker on a background.
+Every logo comes in two sizes: `-640.png` to upload to BotFather and `-1024.png` for anything else.
+`preview.png` shows all six as avatars and in a Telegram chat list, in light and dark.
 
 | File | Idea |
 |---|---|
-| `duck-2fa-sign` | Duck in a suit holding a "2FA" sign |
-| `duck-cool-ring` | Sunglasses duck inside the countdown ring, with a lock badge |
-| `duck-safe` | Duck next to a safe, PIN boxes filled in |
-| `duck-spy` | Secret-agent duck with a key badge |
-| `duck-monocle` | Duck with a monocle and a shield badge |
+| `duck-agent` | Bouncer duck in a suit holding a chat-bubble sign that says "2FA" |
+| `duck-bubble` | Sunglasses duck hiding behind a giant Telegram bubble with "2FA" |
+| `duck-lock` | Duck sitting inside a padlock's shackle |
+| `duck-vault` | Duck peeking out of a half-open vault full of gold coins |
+| `duck-shield` | Duck breaking out of a shield, with a "2FA" ribbon |
+| `duck-badge` | Spy duck on an esports-style badge with an "AUTH" ribbon |
 
 ## Where each image goes in @BotFather
-- **Bot profile photo**: `/mybots › your bot › Edit Bot › Edit Botpic` → any `logos/*.png`
+- **Bot profile photo**: `/mybots › your bot › Edit Bot › Edit Botpic` → a `logos/duck/*-640.png` (or any `logos/*.png`)
 - **"What can this bot do?" picture**: `Edit Bot › Edit Description Picture` → `botfather/bot-description.png` (640×360)
 - **Mini App photo**: `/newapp` (or `/editapp`) → `botfather/miniapp-cover.png` (640×360)
 - The `@2x` versions are the same images at double resolution for anywhere else.
